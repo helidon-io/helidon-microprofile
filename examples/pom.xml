@@ -39,4 +39,26 @@
         <maven.sources.skip>true</maven.sources.skip>
         <maven.javadoc.skip>true</maven.javadoc.skip>
     </properties>
+
+    <modules>
+        <module>bean-validation</module>
+        <module>coherence</module>
+        <!-- <module>cors</module> -->
+        <module>data</module>
+        <module>graphql</module>
+        <module>grpc</module>
+        <module>hello-world</module>
+        <module>json-patch</module>
+        <module>messaging-sse</module>
+        <module>metrics-http-status-counters</module>
+        <module>multipart</module>
+        <module>multiport</module>
+        <module>openapi</module>
+        <module>security</module>
+        <module>static-content</module>
+        <module>telemetry</module>
+        <module>threads</module>
+        <module>tls</module>
+        <module>websocket</module>
+    </modules>
 </project>
