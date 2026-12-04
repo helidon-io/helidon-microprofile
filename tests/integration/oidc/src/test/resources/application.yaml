@@ -25,6 +25,10 @@ security:
     - abac:
       # Adds ABAC Provider - it does not require any configuration
     - oidc:
+        # Tests use localhost with an ephemeral server port for OIDC callbacks.
+        frontend-uri-allow-list:
+          allow:
+            pattern: ['http://localhost:[0-9]+']
         multi-tenant: true
         tenant-id-style: "token-handler"
         tenant-id-handler:
