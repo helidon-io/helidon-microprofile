@@ -16,16 +16,22 @@
 
 package io.helidon.microprofile.oidc;
 
+import java.util.HashMap;
 import java.util.Map;
 
+import io.helidon.config.ConfigException;
+import io.helidon.microprofile.cdi.SeContainerInitializers;
 import io.helidon.microprofile.config.core.MpConfigSources;
 import io.helidon.microprofile.server.ServerCdiExtension;
 
+import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Dependent;
+import jakarta.enterprise.context.Initialized;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.se.SeContainer;
 import jakarta.enterprise.inject.se.SeContainerInitializer;
 import jakarta.enterprise.inject.spi.AfterBeanDiscovery;
+import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.enterprise.inject.spi.Extension;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
@@ -41,6 +47,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class OidcLifecycleTest {
 
@@ -50,7 +57,6 @@ class OidcLifecycleTest {
     private Config config;
     private SeContainer container;
     private Client client;
-    private String uri;
 
     @BeforeEach
     void saveConfiguration() {
@@ -101,11 +107,49 @@ class OidcLifecycleTest {
 
     @Nested
     class EnabledSecurity {
-        @BeforeEach
-        void start() {
+        @Test
+        void registersConfiguredCallbackWithSecurityEnabledByDefault() {
+            int port = start(Map.of()).port();
+            assertCallback(port);
+            assertStatus(port, "/oidc/redirect", Response.Status.NOT_FOUND);
+        }
+
+        @Test
+        void explicitDefaultKeepsCallbackOnInheritedRouting() {
+            var server = start(Map.of("server.sockets.0.name", "public",
+                                      "server.sockets.0.port", "0",
+                                      "security.oidc.routing", "@default"));
+            assertCallback(server.port());
+            assertCallback(server.port("public"));
+        }
+
+        @Test
+        void servesOidcOnlyOnNamedListenerAndKeepsInheritedRoutes() {
+            var server = start(Map.of("server.sockets.0.name", "public",
+                                      "server.sockets.0.port", "0",
+                                      "security.oidc.routing", "public",
+                                      "security.providers.0.oidc.logout-enabled", "true",
+                                      "security.providers.0.oidc.post-logout-uri", "/app"));
+            int publicPort = server.port("public");
+            assertCallback(publicPort);
+            assertStatus(publicPort, "/oidc/logout", Response.Status.FORBIDDEN);
+            assertStatus(server.port(), "/configured/callback", Response.Status.NOT_FOUND);
+            assertStatus(server.port(), "/oidc/logout", Response.Status.NOT_FOUND);
+            assertStatus(server.port(), "/app", Response.Status.OK);
+            assertStatus(publicPort, "/app", Response.Status.OK);
+        }
+
+        @Test
+        void rejectsUnknownListener() {
+            var exception = assertThrows(ConfigException.class, () -> start(Map.of("security.oidc.routing", "missing")));
+            assertThat(exception.getMessage(),
+                       containsString("security.oidc.routing refers to an unconfigured listener: missing"));
+        }
+
+        private ServerCdiExtension start(Map<String, String> settings) {
             String provider = "security.providers.0.oidc.";
             // Configure endpoints explicitly so this lifecycle test needs no identity server.
-            container = createInitializer(Map.of(
+            var properties = new HashMap<>(Map.of(
                     "server.port", "0",
                     provider + "client-id", "lifecycle-client",
                     provider + "client-secret", "lifecycle-secret",
@@ -114,27 +158,35 @@ class OidcLifecycleTest {
                     provider + "token-endpoint-uri", "https://identity.example.test/token",
                     provider + "authorization-endpoint-uri", "https://identity.example.test/authorize",
                     provider + "validate-jwt-with-jwk", "false",
-                    provider + "redirect-uri", "/configured/callback"))
-                    .initialize();
-            int port = container.getBeanManager().getExtension(ServerCdiExtension.class).port();
-            uri = "http://localhost:" + port;
+                    provider + "redirect-uri", "/configured/callback"));
+            properties.putAll(settings);
+            var initializer = createInitializer(properties).addExtensions(new Extension() {
+                void registerRoute(@Observes @Initialized(ApplicationScoped.class) Object event, BeanManager bm) {
+                    bm.getExtension(ServerCdiExtension.class).serverRoutingBuilder()
+                            .get("/app", (_, res) -> res.send("application"));
+                }
+            });
+            container = SeContainerInitializers.initialize(initializer);
             client = ClientBuilder.newBuilder()
                     .connectTimeout(10, SECONDS)
                     .readTimeout(10, SECONDS)
                     .build();
+            return container.getBeanManager().getExtension(ServerCdiExtension.class);
         }
 
-        @Test
-        void registersConfiguredCallbackWithSecurityEnabledByDefault() {
-            try (Response response = client.target(uri + "/configured/callback")
+        private void assertCallback(int port) {
+            try (Response response = client.target("http://localhost:" + port + "/configured/callback")
                     .queryParam("error", "access_denied")
                     .queryParam("error_description", "lifecycle-test")
                     .request().get()) {
                 assertThat(response.getStatusInfo(), is(Response.Status.BAD_REQUEST));
                 assertThat(response.readEntity(String.class), containsString("lifecycle-test"));
             }
-            try (Response response = client.target(uri + "/oidc/redirect").request().get()) {
-                assertThat(response.getStatusInfo(), is(Response.Status.NOT_FOUND));
+        }
+
+        private void assertStatus(int port, String path, Response.Status status) {
+            try (Response response = client.target("http://localhost:" + port + path).request().get()) {
+                assertThat(path, response.getStatusInfo(), is(status));
             }
         }
     }

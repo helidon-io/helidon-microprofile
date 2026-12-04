@@ -16,9 +16,13 @@
 
 package io.helidon.microprofile.oidc;
 
+import io.helidon.common.context.Contexts;
 import io.helidon.config.Config;
+import io.helidon.config.ConfigException;
 import io.helidon.microprofile.server.ServerCdiExtension;
 import io.helidon.security.providers.oidc.OidcFeature;
+import io.helidon.webserver.WebServer;
+import io.helidon.webserver.spi.ServerFeature;
 
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -37,6 +41,8 @@ import static org.eclipse.microprofile.config.ConfigProvider.getConfig;
  */
 public final class OidcCdiExtension implements Extension {
 
+    private static final String ROUTING_KEY = "security.oidc.routing";
+
     private Config config;
 
     private void configure(@Observes @Priority(LIBRARY_BEFORE) AfterDeploymentValidation event) {
@@ -50,7 +56,37 @@ public final class OidcCdiExtension implements Extension {
             // only configure if security is enabled
             ServerCdiExtension server = bm.getExtension(ServerCdiExtension.class);
 
-            server.serverRoutingBuilder().addFeature(OidcFeature.create(config));
+            OidcFeature oidc = OidcFeature.create(config);
+            String socket = config.get(ROUTING_KEY).asString().orElse(WebServer.DEFAULT_SOCKET_NAME).strip();
+            if (socket.isEmpty() || WebServer.DEFAULT_SOCKET_NAME.equals(socket)) {
+                server.serverRoutingBuilder().addFeature(oidc);
+            } else {
+                server.addFeature(new NamedSocketOidcFeature(socket, oidc));
+            }
+        }
+    }
+
+    private record NamedSocketOidcFeature(String socket, OidcFeature oidc) implements ServerFeature {
+        @Override
+        public void setup(ServerFeatureContext context) {
+            if (!context.socketExists(socket)) {
+                throw new ConfigException(ROUTING_KEY + " refers to an unconfigured listener: " + socket);
+            }
+            var routing = context.socket(socket).httpRouting();
+            // The MP context feature binds the request context on the default listener by default.
+            // OIDC also needs it when recording the original request URI on this listener.
+            routing.addFilter((chain, req, _) -> Contexts.runInContext(req.context(), chain::proceed));
+            routing.addFeature(oidc);
+        }
+
+        @Override
+        public String name() {
+            return "mp-oidc";
+        }
+
+        @Override
+        public String type() {
+            return "mp-oidc";
         }
     }
 }

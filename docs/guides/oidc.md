@@ -325,6 +325,26 @@ Replace the old port into `application.yaml`:
 frontend-uri: "http://localhost:{Your-new-port}"
 ```
 
+### Serve OIDC on a Named Listener
+
+Helidon MP registers OIDC on the default HTTP routing. To serve the callback and
+enabled logout endpoint on an existing named listener, set `security.oidc.routing`
+to its name. For example, add the following settings alongside your OIDC provider
+configuration:
+
+```properties
+server.sockets.0.name=public
+server.sockets.0.port=7988
+security.oidc.routing=public
+```
+
+With this configuration the callback in this guide is served on the `public`
+listener. Configure the public-facing URL and the identity provider's allowed
+redirect URI to match. The callbacks use the provider's existing paths, including
+`redirect-uri`. Omitting `security.oidc.routing`, leaving it blank, or setting it
+to `@default` preserves the usual default routing and its inheritance by named
+listeners. An unknown listener name fails server startup.
+
 ### Secure Your Application
 
 The `GreetResource` class is a JAX-RS resource available at the endpoint
