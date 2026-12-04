@@ -198,6 +198,13 @@ final class HttpServerTelemetry implements RequestEventListener {
             }
         }
         if (serverSpan == null) {
+            // A tracing veto must not suppress terminal measurement cleanup when no response was sent.
+            if (event.getType() == RequestEvent.Type.FINISHED && !event.isResponseWritten()) {
+                var observation = HttpServerObservation.from(request.getProperty(HttpServerObservation.PROPERTY));
+                if (observation != null) {
+                    observation.complete(event.getException());
+                }
+            }
             return;
         }
         switch (event.getType()) {

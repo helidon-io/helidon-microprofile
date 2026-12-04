@@ -19,6 +19,7 @@ import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Tracer;
@@ -138,16 +139,51 @@ class HttpServerSpanTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void terminalRequestWithoutServerSpanRetainsIndependentMeasurementOwnership(boolean responseWritten) {
+        var measured = new AtomicInteger();
+        var failure = new IllegalStateException("Synthetic request failure");
+        var observation = new HttpServerObservation(owner.acquire(), _ -> measured.incrementAndGet());
+        var event = finishedEvent(null, observation, responseWritten, failure);
+        var telemetry = new HttpServerTelemetry(owner, new HttpServerMetrics(owner), null, new TelemetryRequest());
+        try {
+            telemetry.onEvent(event);
+            assertThat("Only an unwritten terminal response completes before the send callback", measured.get(),
+                       is(responseWritten ? 0 : 1));
+            if (!responseWritten) {
+                assertThat(observation.failure(), sameInstance(failure));
+            }
+            // Successful output still completes at the response-sent boundary; duplicate notifications are harmless.
+            observation.complete(null);
+            telemetry.onEvent(event);
+            assertThat(measured.get(), is(1));
+        } finally {
+            observation.complete(null);
+        }
+        owner.close();
+    }
+
     private RequestEvent finishedEvent(HttpServerSpan lifecycle) {
+        return finishedEvent(lifecycle, null, false, null);
+    }
+
+    private RequestEvent finishedEvent(HttpServerSpan lifecycle, HttpServerObservation observation,
+                                       boolean responseWritten, Throwable failure) {
         var request = new ContainerRequest(URI.create("http://example.test/"), URI.create("http://example.test/route"),
                                            "GET", null, new MapPropertiesDelegate());
-        request.setProperty(HttpServerSpan.PROPERTY, lifecycle);
+        if (lifecycle != null) {
+            request.setProperty(HttpServerSpan.PROPERTY, lifecycle);
+        }
+        if (observation != null) {
+            request.setProperty(HttpServerObservation.PROPERTY, observation);
+        }
         return (RequestEvent) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {RequestEvent.class},
                 (_, method, _) -> switch (method.getName()) {
                     case "getType" -> RequestEvent.Type.FINISHED;
                     case "getContainerRequest" -> request;
-                    case "isResponseWritten" -> false;
-                    case "getException" -> null;
+                    case "isResponseWritten" -> responseWritten;
+                    case "getException" -> failure;
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
     }
