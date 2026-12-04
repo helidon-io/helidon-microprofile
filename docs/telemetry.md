@@ -10,7 +10,7 @@ supporting tracing, metrics, and log export. It creates and propagates traces fo
 Jakarta RESTful Web Services and MicroProfile REST Client requests, and it provides
 the OpenTelemetry APIs for manual instrumentation. It also measures incoming REST
 request durations, collects JVM metrics when runtime telemetry is enabled, and
-exports Java Util Logging (JUL) records with the current trace context.
+exports log records with the current trace context through an optional logging adapter.
 
 ## Maven Coordinates
 
@@ -24,8 +24,29 @@ Add the following dependency to your project’s `pom.xml` (see
 </dependency>
 ```
 
-The telemetry module includes the OpenTelemetry OTLP exporter for traces,
+The telemetry module includes the OpenTelemetry OTLP and console exporters for traces,
 metrics, and logs.
+
+For automatic log capture, add **one** matching adapter using group ID
+`io.helidon.telemetry`:
+
+| Logging backend | Artifact ID |
+|-----------------|-------------|
+| Java Util Logging | `helidon-telemetry-logging-jul` |
+| Log4j 2 | `helidon-telemetry-logging-log4j2` |
+| Logback through SLF4J | `helidon-telemetry-logging-logback` |
+
+Without an adapter, tracing and metrics work normally and the SDK's log pipeline
+remains configured, but framework logs are not captured automatically. Adapters
+also capture `System.Logger` records routed through the matching Helidon logging
+integration. They preserve the backend's levels, filters, and logger propagation;
+loggers that do not propagate to the root route require their own integration.
+
+For SDKs constructed by this integration, log exporters are decorated to prevent
+export-time logging from feeding back into capture. A reused external SDK needs
+its owner to install `LogRecordExporters.suppressLogging` before SDK construction;
+custom exporters that launch asynchronous tasks must propagate the current
+OpenTelemetry context. The integration does not reconfigure borrowed SDKs.
 
 ## Usage
 
@@ -39,8 +60,8 @@ Helidon supports both automatic and manual instrumentation:
   outgoing Jakarta REST client requests, and MicroProfile REST Client requests.
   It also records `http.server.request.duration` for incoming REST requests through
   response completion and collects JVM metrics when runtime telemetry is enabled.
-- Logging integration exports JUL records, including `System.Logger` records
-  routed through JUL, preserving severity, exceptions, and trace correlation.
+- The selected logging adapter exports backend records, including `System.Logger`
+  records routed through that backend, preserving severity, exceptions, and trace correlation.
 - Manual instrumentation uses OpenTelemetry annotations and APIs from your
   application code.
 

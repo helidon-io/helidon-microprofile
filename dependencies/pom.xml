@@ -73,7 +73,6 @@
         <version.lib.microprofile-reactive-streams-operators-core>3.0.1</version.lib.microprofile-reactive-streams-operators-core>
         <version.lib.microprofile-rest-client>4.0</version.lib.microprofile-rest-client>
         <version.lib.microprofile-telemetry>2.2</version.lib.microprofile-telemetry>
-        <version.lib.opentelemetry.api-incubator>1.67.0-alpha</version.lib.opentelemetry.api-incubator>
         <version.lib.opentelemetry.instrumentation.annotations>2.31.1</version.lib.opentelemetry.instrumentation.annotations>
         <version.lib.parsson>1.1.9</version.lib.parsson>
         <version.lib.reactivestreams>1.0.4</version.lib.reactivestreams>
@@ -128,11 +127,6 @@
                 <groupId>org.glassfish.jersey.inject</groupId>
                 <artifactId>jersey-hk2</artifactId>
                 <version>${version.lib.jersey}</version>
-            </dependency>
-            <dependency>
-                <groupId>io.opentelemetry</groupId>
-                <artifactId>opentelemetry-api-incubator</artifactId>
-                <version>${version.lib.opentelemetry.api-incubator}</version>
             </dependency>
             <dependency>
                 <groupId>io.opentelemetry.instrumentation</groupId>

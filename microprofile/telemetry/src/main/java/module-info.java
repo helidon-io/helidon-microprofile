@@ -30,6 +30,8 @@ module io.helidon.microprofile.telemetry {
 
     requires io.helidon.common.context;
     requires io.helidon.common;
+    requires io.helidon.telemetry.logging;
+    requires io.helidon.telemetry.logging.sdk;
     requires io.helidon.microprofile.config.core;
     requires io.helidon.config;
     requires io.helidon.microprofile.server;
@@ -48,7 +50,6 @@ module io.helidon.microprofile.telemetry {
     requires io.opentelemetry.sdk.metrics;
     requires io.opentelemetry.sdk.logs;
     requires io.opentelemetry.instrumentation.runtime_telemetry;
-    requires java.logging;
     requires org.glassfish.jersey.core.server;
     requires org.glassfish.jersey.core.client;
     requires jakarta.annotation;

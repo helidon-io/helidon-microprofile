@@ -20,13 +20,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.logging.Logger;
 
 import io.helidon.config.Config;
+import io.helidon.telemetry.logging.LogBridge;
+import io.helidon.telemetry.logging.LogBridgeContext;
+import io.helidon.telemetry.logging.LogBridges;
+import io.helidon.telemetry.logging.sdk.LogRecordExporters;
 import io.helidon.tracing.providers.opentelemetry.HelidonOpenTelemetry;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
@@ -52,6 +56,12 @@ import jakarta.inject.Inject;
  * Integration operations retain a {@link Lease} while using the SDK. Shutdown stops admitting new
  * operations and keeps the SDK available to admitted work until all outstanding leases are released,
  * then closes integration-owned resources and an owned SDK.
+ * <p>
+ * Initialization transitions NEW to INITIALIZING to RUNNING exactly once. Close transitions to
+ * STOPPING and then CLOSED or CLEANUP_FAILED; failed cleanup can retry without reopening admission.
+ * Reentrant initialization and shutdown from lifecycle callbacks are rejected. The lifecycle lock
+ * serializes initialization and cleanup ownership; publication admission also reads state without
+ * that lock so declined startup callbacks cannot block the thread initializing their backend.
  */
 @ApplicationScoped
 class TelemetrySdk {
@@ -60,11 +70,13 @@ class TelemetrySdk {
     private final org.eclipse.microprofile.config.Config config;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition drained = lock.newCondition();
-    private State state = State.INITIALIZING;
+    private volatile State state = State.NEW;
     private volatile OpenTelemetry telemetry = OpenTelemetry.noop();
     private OpenTelemetrySdk owned;
     private RuntimeTelemetry runtimeMetrics;
-    private TelemetryLogHandler logHandler;
+    private LogBridge logBridge;
+    private volatile LogBridgeContext logContext;
+    private Thread cleanupThread;
     private CompletableResultCode shutdown;
     private int active;
     private volatile boolean runtimeEnabled;
@@ -113,7 +125,9 @@ class TelemetrySdk {
     }
 
     Lease acquire() {
-        if (!enabled) {
+        // Backend startup can synchronously wait for logging on another thread. Do not make
+        // declined callbacks wait for the lifecycle lock held by initialization.
+        if (state != State.RUNNING || !enabled) {
             return null;
         }
         lock.lock();
@@ -130,86 +144,133 @@ class TelemetrySdk {
 
     @PostConstruct
     void initialize() {
-        lock.lock();
+        boolean initializationStarted = false;
         try {
-            if (state != State.INITIALIZING) {
-                throw new IllegalStateException("Telemetry SDK initialization requires the initializing state");
-            }
-            Map<String, String> properties = properties(config);
-            String runtimeSetting = System.getProperty(DISABLED, System.getenv("OTEL_SDK_DISABLED"));
-            runtimeEnabled = "false".equalsIgnoreCase(runtimeSetting);
-            boolean agentPresent = HelidonOpenTelemetry.AgentDetector.isAgentPresent(helidonConfig);
-            // A runtime SDK uses runtime configuration; application settings must not reconfigure it.
-            if (runtimeEnabled) {
-                properties.clear();
-                properties.put(DISABLED, "false");
-            }
-            if (HelidonOpenTelemetry.AgentDetector.useExistingGlobalOpenTelemetry(helidonConfig)) {
-                telemetry = GlobalOpenTelemetry.get();
-                enabled = !agentPresent && !Boolean.parseBoolean(properties.get(DISABLED));
-            } else {
-                ClassLoader loader = Thread.currentThread().getContextClassLoader();
-                String applicationName = runtimeEnabled ? null : config.getOptionalValue("mp.application.name", String.class)
-                        .orElse(null);
-                owned = AutoConfiguredOpenTelemetrySdk.builder()
-                        .addPropertiesCustomizer(_ -> properties)
-                        .addResourceCustomizer((resource, effective) -> {
-                            // This callback sees the final properties, including ServiceLoader customizers.
-                            enabled = !effective.getBoolean(DISABLED, true);
-                            return resource;
-                        })
-                        .setComponentLoader(components(loader == null ? TelemetrySdk.class.getClassLoader() : loader,
-                                                       applicationName))
-                        .disableShutdownHook()
-                        .build()
-                        .getOpenTelemetrySdk();
-                telemetry = owned;
-            }
-            // Integration-owned instrumentation is separate from SDK ownership. An agent supplies its own.
-            if (enabled) {
-                if (runtimeEnabled) {
-                    runtimeMetrics = RuntimeTelemetry.create(telemetry);
+            lock.lock();
+            try {
+                if (state != State.NEW) {
+                    throw new IllegalStateException("Telemetry SDK initialization requires the new state");
                 }
-                logHandler = new TelemetryLogHandler(this);
-                Logger.getLogger("").addHandler(logHandler);
+                state = State.INITIALIZING;
+                initializationStarted = true;
+                Map<String, String> properties = properties(config);
+                String runtimeSetting = System.getProperty(DISABLED, System.getenv("OTEL_SDK_DISABLED"));
+                runtimeEnabled = "false".equalsIgnoreCase(runtimeSetting);
+                boolean agentPresent = HelidonOpenTelemetry.AgentDetector.isAgentPresent(helidonConfig);
+                // A runtime SDK uses runtime configuration; application settings must not reconfigure it.
+                if (runtimeEnabled) {
+                    properties.clear();
+                    properties.put(DISABLED, "false");
+                }
+                if (HelidonOpenTelemetry.AgentDetector.useExistingGlobalOpenTelemetry(helidonConfig)) {
+                    telemetry = GlobalOpenTelemetry.get();
+                    enabled = !agentPresent && !Boolean.parseBoolean(properties.get(DISABLED));
+                } else {
+                    ClassLoader loader = Thread.currentThread().getContextClassLoader();
+                    String applicationName = runtimeEnabled ? null : config.getOptionalValue("mp.application.name", String.class)
+                            .orElse(null);
+                    owned = AutoConfiguredOpenTelemetrySdk.builder()
+                            // Also protect SDKs whose application loader hides core's autoconfiguration SPI.
+                            // The core wrapper is idempotent when both customization paths are visible.
+                            .addLogRecordExporterCustomizer((exporter, _) -> LogRecordExporters.suppressLogging(exporter))
+                            .addPropertiesCustomizer(_ -> properties)
+                            .addResourceCustomizer((resource, effective) -> {
+                                // This callback sees the final properties, including ServiceLoader customizers.
+                                enabled = !effective.getBoolean(DISABLED, true);
+                                return resource;
+                            })
+                            .setComponentLoader(components(loader == null ? TelemetrySdk.class.getClassLoader() : loader,
+                                                           applicationName))
+                            .disableShutdownHook()
+                            .build()
+                            .getOpenTelemetrySdk();
+                    telemetry = owned;
+                }
+                // Integration-owned instrumentation is separate from SDK ownership. An agent supplies its own.
+                if (enabled) {
+                    if (runtimeEnabled) {
+                        runtimeMetrics = RuntimeTelemetry.create(telemetry);
+                    }
+                    logBridge = createLoggingBridge();
+                    if (logBridge != null) {
+                        logBridge.start();
+                    }
+                }
+                propagator = telemetry.getPropagators().getTextMapPropagator();
+                propagationHeaders = List.copyOf(propagator.fields());
+                state = State.RUNNING;
+                propagationEnabled = !agentPresent;
+            } finally {
+                lock.unlock();
             }
-            propagator = telemetry.getPropagators().getTextMapPropagator();
-            propagationHeaders = List.copyOf(propagator.fields());
-            state = State.RUNNING;
-            propagationEnabled = !agentPresent;
         } catch (RuntimeException | Error failure) {
-            state = State.CLEANUP_FAILED;
+            if (!initializationStarted) {
+                throw failure;
+            }
             try {
                 close();
             } catch (RuntimeException | Error cleanup) {
-                failure.addSuppressed(cleanup);
+                if (failure != cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
             }
             throw failure;
-        } finally {
-            lock.unlock();
         }
     }
 
     @PreDestroy
     void close() {
+        var context = logContext;
+        if (context != null && context.publishing()) {
+            throw new IllegalStateException("Telemetry cannot close from its own logging publication");
+        }
+        if (lock.isHeldByCurrentThread()) {
+            throw new IllegalStateException("Telemetry cannot close from an initialization callback");
+        }
         lock.lock();
         try {
-            if (state == State.CLOSED) {
-                return;
-            }
-            state = State.STOPPING;
-            enabled = false;
-            propagationEnabled = false;
-            if (logHandler != null) {
-                Logger.getLogger("").removeHandler(logHandler);
-            }
-            while (active != 0) {
+            while (cleanupThread != null) {
+                if (cleanupThread == Thread.currentThread()) {
+                    throw new IllegalStateException("Telemetry cannot close from its own cleanup callback");
+                }
                 try {
                     drained.await();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Telemetry shutdown interrupted while draining active operations", e);
+                    throw new IllegalStateException("Telemetry shutdown interrupted waiting for another cleanup", e);
                 }
+            }
+            if (state == State.CLOSED) {
+                return;
+            }
+            cleanupThread = Thread.currentThread();
+            state = State.STOPPING;
+            enabled = false;
+            propagationEnabled = false;
+        } finally {
+            lock.unlock();
+        }
+        try {
+            // Backend hooks may invoke application code. Never detach or close them under the SDK lock.
+            if (logBridge != null) {
+                logBridge.stop();
+            }
+            lock.lock();
+            try {
+                while (active != 0) {
+                    try {
+                        drained.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Telemetry shutdown interrupted while draining active operations", e);
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
+            if (logBridge != null) {
+                logBridge.close();
+                logBridge = null;
             }
             if (runtimeMetrics != null) {
                 runtimeMetrics.close();
@@ -225,12 +286,28 @@ class TelemetrySdk {
                 }
                 owned = null;
             }
-            state = State.CLOSED;
+            lock.lock();
+            try {
+                state = State.CLOSED;
+            } finally {
+                lock.unlock();
+            }
         } catch (RuntimeException | Error e) {
-            state = State.CLEANUP_FAILED;
+            lock.lock();
+            try {
+                state = State.CLEANUP_FAILED;
+            } finally {
+                lock.unlock();
+            }
             throw e;
         } finally {
-            lock.unlock();
+            lock.lock();
+            try {
+                cleanupThread = null;
+                drained.signalAll();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -282,6 +359,32 @@ class TelemetrySdk {
         return result;
     }
 
+    private LogBridge createLoggingBridge() {
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        if (loader == null) {
+            loader = TelemetrySdk.class.getClassLoader();
+        }
+        var provider = LogBridges.findProvider(loader);
+        if (provider.isEmpty()) {
+            return null;
+        }
+        logContext = new LogBridgeContext(telemetry) {
+            @Override
+            protected void runIfActive(Runnable operation) {
+                var lease = acquire();
+                if (lease == null) {
+                    return;
+                }
+                try {
+                    operation.run();
+                } finally {
+                    lease.close();
+                }
+            }
+        };
+        return Objects.requireNonNull(provider.get().create(logContext), "Logging adapter must return an unstarted bridge");
+    }
+
     private void release() {
         lock.lock();
         try {
@@ -294,7 +397,7 @@ class TelemetrySdk {
     }
 
     private enum State {
-        INITIALIZING, RUNNING, STOPPING, CLOSED, CLEANUP_FAILED
+        NEW, INITIALIZING, RUNNING, STOPPING, CLOSED, CLEANUP_FAILED
     }
 
     /**
