@@ -42,7 +42,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.aMapWithSize;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -65,19 +65,22 @@ class HttpMetricsTest {
         check("telemetry-metrics/error", 500);
         check("telemetry-metrics/missing", 404);
         check("telemetry-metrics/helper", 202);
-        Map<Long, HistogramPointData> points = MatcherWithRetry.assertThatWithRetry("HTTP status measurements", () -> {
+        var snapshot = MatcherWithRetry.assertThatWithRetry("All HTTP duration series", () -> {
             ((OpenTelemetrySdk) sdk.telemetry()).getSdkMeterProvider().forceFlush().join(5, TimeUnit.SECONDS);
             return SdkTestExporters.METRICS.stream()
                     .filter(metric -> metric.getName().equals("http.server.request.duration"))
-                    .flatMap(metric -> metric.getHistogramData().getPoints().stream())
-                    .collect(Collectors.toMap(point -> point.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE),
-                                              point -> point, (_, latest) -> latest));
-        }, aMapWithSize(4), 20, 100);
+                    .reduce((_, latest) -> latest)
+                    .map(metric -> List.copyOf(metric.getHistogramData().getPoints())).orElse(List.of());
+        }, hasSize(4), 20, 100);
+        assertThat("No duplicate measurement is hidden by grouping", snapshot.stream().mapToLong(HistogramPointData::getCount).sum(),
+                   is(4L));
+        Map<Long, HistogramPointData> points = snapshot.stream().collect(Collectors.toMap(
+                point -> point.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE), point -> point));
         points.values().forEach(point -> assertThat(point.getCount(), is(1L)));
         assertThat(points.get(200L).getAttributes().get(HttpAttributes.HTTP_ROUTE), is("/telemetry-metrics/ok"));
         assertThat(points.get(500L).getAttributes().get(ErrorAttributes.ERROR_TYPE), is("500"));
         assertThat(points.get(404L).getAttributes().get(HttpAttributes.HTTP_ROUTE), nullValue());
-        assertThat(points.get(202L).getAttributes().get(HttpAttributes.HTTP_ROUTE), nullValue());
+        assertThat(points.get(202L).getAttributes().get(HttpAttributes.HTTP_ROUTE), is("/telemetry-metrics/helper"));
         assertThat(points.get(200L).getAttributes(), is(Attributes.builder()
                 .put(HttpAttributes.HTTP_REQUEST_METHOD, "GET").put(UrlAttributes.URL_SCHEME, "http")
                 .put(HttpAttributes.HTTP_RESPONSE_STATUS_CODE, 200).put(HttpAttributes.HTTP_ROUTE, "/telemetry-metrics/ok")

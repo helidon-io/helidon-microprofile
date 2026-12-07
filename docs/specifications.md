@@ -22,7 +22,7 @@ the following specifications for standardized microservice APIs.
 | [MicroProfile Reactive Messaging][mp-reactive-messaging]   | [3.0.1][mp-reactive-messaging-spec] | Standard API for sending and receiving messages/events using streams                                          |
 | [MicroProfile Reactive Streams Operators][mp-rs-operators] | [3.0.1][mp-rs-operators-spec]     | Control flow and error processing for event streams                                                             |
 | [MicroProfile REST Client][mp-rest-client]                 | [3.0.1][mp-rest-client-spec]      | Type-safe API for RESTful Web Services                                                                          |
-| [MicroProfile Telemetry][mp-telemetry]                     | [1.1][mp-telemetry-spec]          | Standard APIs and behavior for collecting and exporting telemetry data                                          |
+| [MicroProfile Telemetry][mp-telemetry]                     | [2.2][mp-telemetry-spec]          | Standard APIs and behavior for collecting and exporting telemetry data                                          |
 
 ## Jakarta EE
 
@@ -81,4 +81,4 @@ Profile.
 [mp-rest-client]: restclient/restclient.md
 [mp-rest-client-spec]: https://download.eclipse.org/microprofile/microprofile-rest-client-3.0.1/microprofile-rest-client-spec-3.0.1.html
 [mp-telemetry]: telemetry.md
-[mp-telemetry-spec]: https://download.eclipse.org/microprofile/microprofile-telemetry-1.1/tracing/microprofile-telemetry-tracing-spec-1.1.pdf
+[mp-telemetry-spec]: https://download.eclipse.org/microprofile/microprofile-telemetry-2.2/microprofile-telemetry-spec-2.2.html

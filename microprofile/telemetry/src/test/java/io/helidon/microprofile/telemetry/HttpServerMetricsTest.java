@@ -21,11 +21,17 @@ import java.net.URI;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import io.helidon.http.Status;
+import io.helidon.microprofile.telemetry.spi.HelidonTelemetryContainerFilterHelper;
+import io.helidon.tracing.providers.opentelemetry.HelidonOpenTelemetry;
 import io.helidon.webserver.http.ServerResponse;
 
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import jakarta.enterprise.inject.Instance;
 import io.opentelemetry.semconv.ErrorAttributes;
 import io.opentelemetry.semconv.HttpAttributes;
 import jakarta.ws.rs.core.Response;
@@ -46,21 +52,27 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class HttpServerMetricsTest {
     private TelemetrySdk sdk;
+    private OpenTelemetrySdk tracingSdk;
+    private final TestSpanExporter spans = new TestSpanExporter();
 
     @BeforeEach
     void initialize() {
         SdkTestExporters.METRICS.clear();
         sdk = TelemetryTestSupport.owner(Map.of("otel.metrics.exporter", "sdk-test"));
         sdk.initialize();
+        tracingSdk = OpenTelemetrySdk.builder().setTracerProvider(SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(spans)).build()).build();
     }
 
     @AfterEach
     void close() {
         sdk.close();
+        tracingSdk.close();
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"commit", "failure", "before-headers", "header-write", "prepared-only"})
+    @SuppressWarnings("unchecked")
     void transportFailureReportsOnlyASentStatusAndIsMeasuredOnce(String notification) {
         var failure = new IllegalStateException("Synthetic transport failure with private details");
         var observation = new HttpServerObservation(sdk.acquire(),
@@ -75,6 +87,19 @@ class HttpServerMetricsTest {
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
         observation.observeResponse(response);
+        var tracer = HelidonOpenTelemetry.create(tracingSdk, tracingSdk.getTracer("response-status-test"), Map.of());
+        var span = tracer.spanBuilder("server").start();
+        var lifecycle = new HttpServerSpan(span, sdk.acquire(), observation);
+        lifecycle.returned(null);
+        observation.endSpan(() -> lifecycle.complete(observation.failure()));
+        Instance<HelidonTelemetryContainerFilterHelper> helpers =
+                (Instance<HelidonTelemetryContainerFilterHelper>) Proxy.newProxyInstance(
+                        getClass().getClassLoader(), new Class<?>[] {Instance.class}, (_, method, _) -> Stream.empty());
+        var telemetry = new HttpServerTelemetry(sdk, new HttpServerMetrics(sdk),
+                new HttpServerTracing(tracer, helpers, sdk), new TelemetryRequest());
+        var selected = okResponse();
+        selected.getRequestContext().setProperty(HttpServerSpan.PROPERTY, lifecycle);
+        telemetry.response(selected.getRequestContext(), selected);
         var delegate = (ContainerResponseWriter) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[] {ContainerResponseWriter.class}, (_, method, _) -> {
                     if (method.getName().equals("writeResponseStatusAndHeaders")) {
@@ -129,6 +154,9 @@ class HttpServerMetricsTest {
         } else {
             assertThat(point.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE), is(200L));
         }
+        assertThat("The server span and metric report the same observed response status",
+                   spans.spanData(1).getFirst().getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE),
+                   is(point.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE)));
         assertThat(point.getAttributes().get(ErrorAttributes.ERROR_TYPE), is(IllegalStateException.class.getName()));
     }
 

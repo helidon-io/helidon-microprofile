@@ -18,8 +18,8 @@ package io.helidon.microprofile.telemetry;
 import java.io.IOException;
 import java.util.Deque;
 import java.util.LinkedList;
+import java.util.Set;
 
-import io.helidon.common.context.Contexts;
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Span;
 import io.helidon.webserver.http.ServerResponse;
@@ -27,11 +27,9 @@ import io.helidon.webserver.http.ServerResponse;
 import io.opentelemetry.context.Context;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
-import jakarta.ws.rs.ApplicationPath;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ResourceInfo;
-import jakarta.ws.rs.core.Application;
 import jakarta.ws.rs.ext.WriterInterceptorContext;
 import org.glassfish.jersey.server.ContainerRequest;
 import org.glassfish.jersey.server.ExtendedUriInfo;
@@ -54,6 +52,7 @@ final class HttpServerTelemetry implements RequestEventListener {
     private final HttpServerMetrics metrics;
     private final HttpServerTracing tracing;
     private final TelemetryRequest telemetryRequest;
+    private final Set<String> knownMethods;
 
     @Inject
     HttpServerTelemetry(TelemetrySdk sdk, HttpServerMetrics metrics, HttpServerTracing tracing,
@@ -62,6 +61,7 @@ final class HttpServerTelemetry implements RequestEventListener {
         this.metrics = metrics;
         this.tracing = tracing;
         this.telemetryRequest = telemetryRequest;
+        this.knownMethods = sdk.knownMethods();
     }
 
     RequestEventListener listener(ContainerRequestContext request) {
@@ -73,16 +73,33 @@ final class HttpServerTelemetry implements RequestEventListener {
         if (lease == null) {
             return;
         }
+        HttpServerObservation observation = null;
+        HttpServerSpan origin = null;
         try {
-            String method = HttpSemantics.method(request.getMethod());
+            String method = HttpSemantics.method(request.getMethod(), knownMethods);
             String scheme = request.getUriInfo().getRequestUri().getScheme();
-            var observation = new HttpServerObservation(lease, metrics.measurement(method, scheme));
+            observation = new HttpServerObservation(lease, metrics.measurement(method, scheme));
             request.setProperty(HttpServerObservation.PROPERTY, observation);
             var jerseyRequest = (ContainerRequest) request;
             jerseyRequest.setWriter(new TelemetryResponseWriter(jerseyRequest.getResponseWriter(), observation));
             observation.observeResponse(response);
+            origin = new HttpServerSpan(observation);
+            request.setProperty(HttpServerSpan.PROPERTY, origin);
+            origin.activate(HttpServerSpan.Phase.REQUEST_FILTERS);
         } catch (RuntimeException | Error e) {
-            lease.close();
+            try {
+                if (origin != null) {
+                    origin.finished(false, e);
+                } else if (observation != null) {
+                    observation.complete(e);
+                }
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != e) {
+                    e.addSuppressed(cleanup);
+                }
+            } finally {
+                lease.close();
+            }
             throw e;
         }
     }
@@ -100,15 +117,20 @@ final class HttpServerTelemetry implements RequestEventListener {
             return;
         }
         var ownerObservation = HttpServerObservation.from(request.getProperty(HttpServerObservation.PROPERTY));
+        var origin = request.getProperty(HttpServerSpan.PROPERTY) instanceof HttpServerSpan existing ? existing : null;
         telemetryRequest.initialize(resourceInfo.getResourceMethod(), ownerObservation);
         boolean startSpan = tracing.shouldStartSpan(request);
-        // Helpers may mutate properties; retain the original owner, but resolve the route recipient again.
-        var observation = HttpServerObservation.from(request.getProperty(HttpServerObservation.PROPERTY));
-        String route = startSpan || observation != null ? route(request) : null;
-        if (observation != null) {
-            observation.route(route);
+        // Helpers may mutate request properties, but the original observation still owns the measurement.
+        String route = startSpan || ownerObservation != null ? route(request) : null;
+        if (ownerObservation != null) {
+            ownerObservation.route(route);
         }
         if (!startSpan) {
+            if (ownerObservation != null && origin == null) {
+                var context = new HttpServerSpan(ownerObservation);
+                request.setProperty(HttpServerSpan.PROPERTY, context);
+                context.activate(HttpServerSpan.Phase.REQUEST_FILTERS);
+            }
             return;
         }
         var lease = sdk.acquire();
@@ -119,6 +141,9 @@ final class HttpServerTelemetry implements RequestEventListener {
         HttpServerSpan lifecycle = null;
         Throwable failure = null;
         try {
+            if (origin != null) {
+                origin.deactivate(HttpServerSpan.Phase.REQUEST_FILTERS);
+            }
             span = tracing.start(request, route, ownerObservation == null ? null : ownerObservation.startTime());
             lifecycle = new HttpServerSpan(span, lease, ownerObservation);
             request.setProperty(HttpServerSpan.PROPERTY, lifecycle);
@@ -154,7 +179,7 @@ final class HttpServerTelemetry implements RequestEventListener {
         if (request.getProperty(HttpServerSpan.PROPERTY) instanceof HttpServerSpan span) {
             try {
                 if (span.tracing()) {
-                    tracing.response(span.span(), response);
+                    span.response(response.getStatus());
                 }
             } finally {
                 // Earlier request filters regain their enclosing context before their response filters run.
@@ -221,15 +246,7 @@ final class HttpServerTelemetry implements RequestEventListener {
         }
     }
 
-    private static Class<?> getRealClass(Class<?> object) {
-        Class<?> result = object;
-        while (result.isSynthetic()) {
-            result = result.getSuperclass();
-        }
-        return result;
-    }
-
-    private String route(ContainerRequestContext requestContext) {
+    private static String route(ContainerRequestContext requestContext) {
         ExtendedUriInfo extendedUriInfo = (ExtendedUriInfo) requestContext.getUriInfo();
 
         // Derive the original path (including path parameters) of the matched resource from the bottom up.
@@ -247,19 +264,10 @@ final class HttpServerTelemetry implements RequestEventListener {
             resource = resource.getParent();
         }
 
-        derivedPath.push(applicationPath());
-        return String.join("", derivedPath);
-    }
-
-    private String applicationPath() {
-        Application app = Contexts.context()
-                .flatMap(it -> it.get(Application.class))
-                .orElseThrow(() -> new IllegalStateException("Application missing from context"));
-
-        if (app == null) {
-            return "";
+        String mount = requestContext.getUriInfo().getBaseUri().getRawPath();
+        if (mount != null && !mount.equals("/") && !mount.isEmpty()) {
+            derivedPath.push(mount.endsWith("/") ? mount.substring(0, mount.length() - 1) : mount);
         }
-        ApplicationPath applicationPath = getRealClass(app.getClass()).getAnnotation(ApplicationPath.class);
-        return (applicationPath == null || applicationPath.value().equals("/")) ? "" : applicationPath.value();
+        return String.join("", derivedPath);
     }
 }

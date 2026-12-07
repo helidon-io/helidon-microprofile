@@ -20,6 +20,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.locks.ReentrantLock;
 
+import io.helidon.telemetry.logging.LogBridgeContext;
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Span;
 
@@ -62,7 +63,7 @@ final class SpanLifecycle {
     private final Span span;
     private final TelemetrySdk.Lease lease;
     private final boolean responseBound;
-    private final Context parentContext = Context.current();
+    private final Context parentContext = LogBridgeContext.withOrigin(Context.current(), LogBridgeContext.Origin.APPLICATION);
     private final ReentrantLock lock = new ReentrantLock();
     // The invocation owns the initial reservation, including callback registration and scope closure.
     private int active = 1;

@@ -16,6 +16,8 @@
 package io.helidon.microprofile.telemetry;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -26,8 +28,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import io.helidon.common.testing.junit5.MatcherWithRetry;
 import io.helidon.microprofile.telemetry.spi.HelidonTelemetryClientFilterHelper;
@@ -47,6 +51,7 @@ import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.semconv.HttpAttributes;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -54,6 +59,8 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.client.ClientRequestFilter;
+import jakarta.ws.rs.client.Entity;
+import jakarta.ws.rs.ext.WriterInterceptor;
 import jakarta.ws.rs.client.ClientResponseFilter;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
@@ -82,6 +89,8 @@ class HttpClientLifecycleTest {
     private TelemetrySdk owner;
     private Tracer tracer;
     private ExecutorService executor;
+    private WriterInterceptor writerProbe;
+    private HttpClientTracing clientTracing;
     private io.opentelemetry.context.Scope root;
 
     @BeforeEach
@@ -99,26 +108,85 @@ class HttpClientLifecycleTest {
     }
 
     @AfterEach
-    void close() {
+    void close() throws Exception {
         ClientRequest request = connector.request;
-        if (request != null) {
-            var scope = (Scope) request.getProperty(Scope.class.getName());
-            if (scope != null) {
-                try {
-                    scope.close();
-                } catch (IllegalStateException _) {
-                    // A broken implementation might have opened it on a different thread.
+        if (request != null && clientTracing != null) {
+            // Use the real lifecycle owner rather than obsolete span/scope request properties.
+            connector.respond();
+            clientTracing.complete(request, null);
+        }
+        try (var cleanup = Executors.newVirtualThreadPerTaskExecutor()) {
+            var closed = cleanup.submit(owner::close);
+            try {
+                closed.get(5, TimeUnit.SECONDS);
+            } catch (TimeoutException failure) {
+                closed.cancel(true);
+                throw new AssertionError("Client lifecycle cleanup did not release the SDK reservation", failure);
+            }
+        } finally {
+            GlobalOpenTelemetry.resetForTest();
+            telemetry.close();
+            root.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sync", "async", "sync-failure", "async-failure"})
+    void requestEntityWritersActivateTheClientSpanAndRestoreTheCaller(String mode) throws Exception {
+        boolean failed = mode.endsWith("failure");
+        writerProbe = context -> {
+            var child = telemetry.getTracer("test").spanBuilder("request-write").startSpan();
+            try {
+                if (failed) {
+                    throw new IOException("Synthetic entity writer failure");
+                }
+                context.proceed();
+            } finally {
+                child.end();
+            }
+        };
+        var parent = telemetry.getTracer("test").spanBuilder("caller").startSpan();
+        try (var _ = parent.makeCurrent(); var client = client()) {
+            var request = client.target("http://example.invalid/test").request();
+            if (mode.startsWith("async")) {
+                var pending = request.async().post(Entity.text("body"));
+                if (failed) {
+                    assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+                } else {
+                    try (var response = pending.get(5, TimeUnit.SECONDS)) {
+                        assertThat(response.getStatus(), is(200));
+                    }
+                }
+            } else if (failed) {
+                assertThrows(ProcessingException.class, () -> request.post(Entity.text("body")));
+            } else {
+                try (var response = request.post(Entity.text("body"))) {
+                    assertThat(response.getStatus(), is(200));
                 }
             }
-            var span = (io.helidon.tracing.Span) request.getProperty(io.helidon.tracing.Span.class.getName());
-            if (span != null && span.unwrap(Span.class).isRecording()) {
-                span.end();
-            }
+            assertThat(Span.current().getSpanContext(), is(parent.getSpanContext()));
+            var spans = exporter.spanData(2);
+            var outbound = spans.stream().filter(span -> span.getKind() == SpanKind.CLIENT).findFirst().orElseThrow();
+            var write = spans.stream().filter(span -> span.getName().equals("request-write")).findFirst().orElseThrow();
+            assertThat(write.getParentSpanId(), is(outbound.getSpanId()));
+            assertThat(outbound.getStatus().getStatusCode(), is(failed ? StatusCode.ERROR : StatusCode.UNSET));
+        } finally {
+            parent.end();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredExtensionMethodSupportsCanonicalAndEnvironmentNames(boolean environmentName) {
         owner.close();
-        GlobalOpenTelemetry.resetForTest();
-        telemetry.close();
-        root.close();
+        owner = TelemetryTestSupport.owner(Map.of("io.helidon.telemetry.otel.use-existing-instance", "true",
+                environmentName ? "OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS" : "otel.instrumentation.http.known-methods", "BREW"));
+        owner.initialize();
+        try (var client = client(); var response = client.target("http://example.invalid/test").request().method("BREW")) {
+            assertThat(response.getStatus(), is(200));
+        }
+        assertThat(exporter.spanData(1).getFirst().getAttributes()
+                           .get(HttpAttributes.HTTP_REQUEST_METHOD), is("BREW"));
     }
 
     @Test
@@ -366,8 +434,13 @@ class HttpClientLifecycleTest {
                     }
                     throw new UnsupportedOperationException(method.getName());
                 });
-        var filter = new HttpClientTelemetryFilter(new HttpClientTracing(tracer, helperInstances, owner));
+        clientTracing = new HttpClientTracing(tracer, helperInstances, owner);
+        var filter = new HttpClientTelemetryFilter(clientTracing);
         var config = new ClientConfig().property(CommonProperties.FEATURE_AUTO_DISCOVERY_DISABLE, true).register(filter);
+        if (writerProbe != null) {
+            config.register(writerProbe);
+        }
+        config.register(new HttpClientTelemetryWriter(clientTracing));
         config.connectorProvider((_, _) -> connector);
         var builder = ClientBuilder.newBuilder().withConfig(config);
         if (executor != null) {
@@ -380,7 +453,7 @@ class HttpClientLifecycleTest {
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch finished = new CountDownLatch(1);
         private volatile ClientRequest request;
-        private volatile AsyncConnectorCallback callback;
+        private final AtomicReference<AsyncConnectorCallback> callback = new AtomicReference<>();
         private volatile boolean workerContextValid;
         private boolean deferred;
         private boolean failure;
@@ -390,6 +463,7 @@ class HttpClientLifecycleTest {
         public ClientResponse apply(ClientRequest request) {
             this.request = request;
             agentInstrumentation.run();
+            writeEntity(request);
             if (failure) {
                 throw new ProcessingException("Synthetic transport failure");
             }
@@ -399,7 +473,8 @@ class HttpClientLifecycleTest {
         @Override
         public Future<?> apply(ClientRequest request, AsyncConnectorCallback callback) {
             this.request = request;
-            this.callback = callback;
+            writeEntity(request);
+            this.callback.set(callback);
             entered.countDown();
             if (!deferred) {
                 Thread.ofVirtual().start(this::respond);
@@ -407,8 +482,19 @@ class HttpClientLifecycleTest {
             return CompletableFuture.completedFuture(null);
         }
 
+        private void writeEntity(ClientRequest request) {
+            if (request.hasEntity()) {
+                request.setStreamProvider(_ -> OutputStream.nullOutputStream());
+                try {
+                    request.writeEntity();
+                } catch (IOException e) {
+                    throw new ProcessingException(e);
+                }
+            }
+        }
+
         void respond() {
-            AsyncConnectorCallback current = callback;
+            AsyncConnectorCallback current = callback.getAndSet(null);
             if (current != null) {
                 try {
                     if (failure) {

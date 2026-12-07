@@ -19,6 +19,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import io.helidon.common.testing.junit5.MatcherWithRetry;
 import io.helidon.logging.common.spi.LoggingProvider;
 import io.helidon.telemetry.logging.LogBridge;
 import io.helidon.telemetry.logging.LogBridgeContext;
@@ -34,6 +36,7 @@ import io.helidon.telemetry.logging.spi.LogBridgeProvider;
 import io.helidon.tracing.providers.opentelemetry.HelidonOpenTelemetry;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -220,15 +223,19 @@ class TelemetryLoggingTest {
             var release = new CountDownLatch(1);
             var stopped = new CountDownLatch(1);
             stopAction = stopped::countDown;
-            var publisher = Thread.ofVirtual().start(() -> context.publish("application", () -> {
-                entered.countDown();
-                await(release);
-            }));
+            var publisher = Thread.ofVirtual().start(LogBridgeContext.withOrigin(Context.root(), LogBridgeContext.Origin.APPLICATION)
+                    .wrap(() -> context.publish("application", () -> {
+                        entered.countDown();
+                        await(release);
+                    })));
             Thread closer = null;
             try {
                 assertThat(entered.await(5, TimeUnit.SECONDS), is(true));
                 closer = Thread.ofVirtual().start(owner::close);
                 assertThat(stopped.await(5, TimeUnit.SECONDS), is(true));
+                Thread draining = closer;
+                MatcherWithRetry.assertThatWithRetry("Shutdown reached the outstanding-publication drain",
+                                                     draining::getState, is(Thread.State.WAITING), 50, 100);
                 assertThat(CLOSES.get(), is(0));
                 assertThat(owner.acquire(), nullValue());
                 var calls = new AtomicInteger();
@@ -460,6 +467,38 @@ class TelemetryLoggingTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void routesOnlyApplicationOriginUnlessRuntimeTelemetryIsEnabled(boolean runtime) throws Exception {
+        Map<String, String> settings = Map.of("otel.sdk.disabled", Boolean.toString(!runtime),
+                "otel.traces.exporter", "none", "otel.metrics.exporter", "none", "otel.logs.exporter", "none");
+        var previous = new HashMap<String, String>();
+        settings.forEach((key, value) -> previous.put(key, System.setProperty(key, value)));
+        try (var _ = providers(Provider.class)) {
+            var owner = TelemetryTestSupport.owner(Map.of());
+            try {
+                owner.initialize();
+                var calls = new AtomicInteger();
+                for (var origin : LogBridgeContext.Origin.values()) {
+                    try (var _ = LogBridgeContext.withOrigin(Context.root(), origin).makeCurrent()) {
+                        context.publish("same-logger-for-every-origin", calls::incrementAndGet);
+                    }
+                }
+                assertThat(calls.get(), is(runtime ? 3 : 1));
+            } finally {
+                owner.close();
+            }
+        } finally {
+            previous.forEach((key, value) -> {
+                if (value == null) {
+                    System.clearProperty(key);
+                } else {
+                    System.setProperty(key, value);
+                }
+            });
+        }
+    }
+
     private AutoCloseable providers(Class<?>... types) throws Exception {
         STOPS.set(0);
         CLOSES.set(0);
@@ -478,7 +517,9 @@ class TelemetryLoggingTest {
         var previous = thread.getContextClassLoader();
         var loader = new URLClassLoader(new URL[] {directory.toUri().toURL()}, previous);
         thread.setContextClassLoader(loader);
+        var origin = LogBridgeContext.withOrigin(Context.current(), LogBridgeContext.Origin.APPLICATION).makeCurrent();
         return () -> {
+            origin.close();
             thread.setContextClassLoader(previous);
             loader.close();
         };

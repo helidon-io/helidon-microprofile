@@ -42,6 +42,21 @@ also capture `System.Logger` records routed through the matching Helidon logging
 integration. They preserve the backend's levels, filters, and logger propagation;
 loggers that do not propagate to the root route require their own integration.
 
+In application-only mode, automatic capture exports records with application origin;
+runtime and unknown-origin records are discarded from the OpenTelemetry pipeline.
+REST processing and `@WithSpan` execution establish application origin automatically.
+Startup or background code outside those boundaries must establish it explicitly,
+and propagate the resulting OpenTelemetry context to asynchronous work:
+
+```java
+Context applicationContext = LogBridgeContext.withOrigin(Context.current(), LogBridgeContext.Origin.APPLICATION);
+executor.execute(applicationContext.wrap(task));
+```
+
+Here `Context` is `io.opentelemetry.context.Context` and `LogBridgeContext` is
+`io.helidon.telemetry.logging.LogBridgeContext`. A shared runtime SDK accepts all
+origins. Origin affects capture routing, not the application's normal logging output.
+
 For SDKs constructed by this integration, log exporters are decorated to prevent
 export-time logging from feeding back into capture. A reused external SDK needs
 its owner to install `LogRecordExporters.suppressLogging` before SDK construction;
@@ -266,6 +281,11 @@ This exports enabled signals to a collector listening on port 4318. Use the
 per-signal exporter settings above when the backend accepts only selected signals.
 
 ### Automatic REST Spans
+
+`otel.instrumentation.http.known-methods` overrides the complete set of recognized
+HTTP methods with a comma-separated, case-sensitive list. The corresponding environment
+variable is `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS`. The default set includes
+GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH, and QUERY.
 
 Automatic incoming REST span names use the HTTP method followed by the matched
 route, such as `GET /greet/{name}`. Using the route template keeps span names

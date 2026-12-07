@@ -56,6 +56,11 @@
     <dependencies>
         <dependency>
             <groupId>io.helidon.telemetry</groupId>
+            <artifactId>helidon-telemetry-logging</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.helidon.telemetry</groupId>
             <artifactId>helidon-telemetry-logging-jul</artifactId>
             <scope>test</scope>
         </dependency>

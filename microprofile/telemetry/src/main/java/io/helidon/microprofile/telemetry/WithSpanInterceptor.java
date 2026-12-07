@@ -19,6 +19,7 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
+import io.helidon.telemetry.logging.LogBridgeContext;
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Span;
 import io.helidon.tracing.Tracer;
@@ -100,7 +101,8 @@ class WithSpanInterceptor {
             Span helidonSpan = helidonSpanBuilder.start();
             if (!asyncResource) {
                 // Preserve synchronous callback ordering and avoid allocating asynchronous lifecycle state.
-                try (Scope _ = helidonSpan.activate()) {
+                try (var _ = LogBridgeContext.withOrigin(Context.current(), LogBridgeContext.Origin.APPLICATION).makeCurrent();
+                     Scope _ = helidonSpan.activate()) {
                     Object result;
                     try {
                         result = context.proceed();

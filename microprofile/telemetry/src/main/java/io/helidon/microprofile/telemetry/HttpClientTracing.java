@@ -15,8 +15,10 @@
  */
 package io.helidon.microprofile.telemetry;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import io.helidon.microprofile.telemetry.spi.HelidonTelemetryClientFilterHelper;
 import io.helidon.tracing.HeaderConsumer;
@@ -34,13 +36,14 @@ import jakarta.inject.Singleton;
 import jakarta.ws.rs.client.ClientRequestContext;
 import jakarta.ws.rs.client.ClientResponseContext;
 import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.ext.WriterInterceptorContext;
 
 /**
  * Implements tracing and propagation for outgoing HTTP requests.
  * A shared instance retains deployment dependencies only; request properties and {@link SpanLifecycle}
  * carry per-invocation state, including the submitting thread's captured parent context.
  * <p>
- * Span activation is confined to request setup. Response filtering updates span metadata,
+ * Thread-confined span activation covers request setup and entity writing. Response filtering updates span metadata,
  * and the invocation's success or failure notification completes the span and releases its SDK lease.
  */
 @Singleton
@@ -55,12 +58,14 @@ final class HttpClientTracing {
     private final Tracer helidonTracer;
     private final TelemetrySdk sdk;
     private final List<HelidonTelemetryClientFilterHelper> helpers;
+    private final Set<String> knownMethods;
 
     @Inject
     HttpClientTracing(Tracer helidonTracer, Instance<HelidonTelemetryClientFilterHelper> helpersInstance, TelemetrySdk sdk) {
         this.helidonTracer = helidonTracer;
         this.sdk = sdk;
         helpers = helpersInstance.stream().toList();
+        knownMethods = sdk.knownMethods();
     }
 
     void captureParent(ClientRequestContext request) {
@@ -97,7 +102,7 @@ final class HttpClientTracing {
         SpanLifecycle completion = null;
         Context parent = parent(request);
         try (var _ = parent.makeCurrent()) {
-            String method = HttpSemantics.method(request.getMethod());
+            String method = HttpSemantics.method(request.getMethod(), knownMethods);
             span = helidonTracer.spanBuilder(HttpSemantics.clientSpanName(method))
                     .kind(Span.Kind.CLIENT)
                     .parent(HelidonOpenTelemetry.create(parent))
@@ -134,6 +139,21 @@ final class HttpClientTracing {
     void response(ClientRequestContext request, ClientResponseContext response) {
         if (request.getProperty(SPAN) instanceof SpanLifecycle completion) {
             HttpSemantics.clientResponse(completion.span(), response.getStatus(), response.getStatusInfo().getFamily());
+        }
+    }
+
+    void write(WriterInterceptorContext context) throws IOException {
+        if (!(context.getProperty(SPAN) instanceof SpanLifecycle completion)) {
+            context.proceed();
+            return;
+        }
+        try (Scope _ = completion.activate()) {
+            try {
+                context.proceed();
+            } catch (IOException | RuntimeException | Error failure) {
+                completion.failed(failure);
+                throw failure;
+            }
         }
     }
 

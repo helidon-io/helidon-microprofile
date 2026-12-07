@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -62,13 +63,13 @@ class HttpPolicyBaselineTest {
 
     @Test
     void preservesExistingKnownMethods() {
-        for (String method : Set.of("GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH")) {
+        for (String method : Set.of("GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH", "QUERY")) {
             assertThat(HttpSemantics.method(method), is(method));
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"BREW", "get", "QUERY"})
+    @ValueSource(strings = {"BREW", "get"})
     void unknownMethodsUseHttpSpanNamesAndPreserveOriginalAttribute(String original) {
         String method = HttpSemantics.method(original);
         var builder = tracer.spanBuilder(HttpSemantics.clientSpanName(method)).kind(Span.Kind.CLIENT);
@@ -90,7 +91,7 @@ class HttpPolicyBaselineTest {
     }
 
     @Test
-    void preservesClientUrlAndImplicitPort() {
+    void excludesClientCredentialsAndPreservesRawUrlAndImplicitPort() {
         var uri = URI.create("https://synthetic:example@example.test/a%2Fb?sig=synthetic&x=a%2Fb");
         var builder = tracer.spanBuilder(HttpSemantics.clientSpanName("GET")).kind(Span.Kind.CLIENT);
         HttpSemantics.clientRequest(builder, "GET", uri);
@@ -100,7 +101,7 @@ class HttpPolicyBaselineTest {
         span.end();
         var data = exporter.spanData(1).getFirst();
         assertThat(data.getName(), is("GET"));
-        assertThat(data.getAttributes().get(UrlAttributes.URL_FULL), is(uri.toString()));
+        assertThat(data.getAttributes().get(UrlAttributes.URL_FULL), is("https://example.test/a%2Fb?sig=synthetic&x=a%2Fb"));
         assertThat(data.getAttributes().get(ServerAttributes.SERVER_ADDRESS), is("example.test"));
         assertThat(data.getAttributes().get(ServerAttributes.SERVER_PORT), is(-1L));
         assertThat(data.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE), is(200L));
@@ -109,8 +110,21 @@ class HttpPolicyBaselineTest {
         assertThat(data.getAttributes().get(ErrorAttributes.ERROR_TYPE), nullValue());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "https://user%40name:p%2Fass@example.test/a%2Fb?q=a%2Fb, https://example.test/a%2Fb?q=a%2Fb",
+            "https://user@[::1]:8443/a%2Fb#fragment, https://[::1]:8443/a%2Fb#fragment",
+            "https://@example.test/, https://example.test/"
+    })
+    void removesAllUserInformationWithoutChangingOtherRawComponents(String request, String expected) {
+        var builder = tracer.spanBuilder("GET").kind(Span.Kind.CLIENT);
+        HttpSemantics.clientRequest(builder, "GET", URI.create(request));
+        builder.start().end();
+        assertThat(exporter.spanData(1).getFirst().getAttributes().get(UrlAttributes.URL_FULL), is(expected));
+    }
+
     @Test
-    void preservesDecodedServerPathRawQueryAndRoute() {
+    void preservesRawServerPathQueryAndRoute() {
         var uri = URI.create("https://example.test:8443/a%2Fb?sig=synthetic&x=a%2Fb");
         var builder = tracer.spanBuilder(HttpSemantics.serverSpanName("GET", "/a/{id}")).kind(Span.Kind.SERVER);
         HttpSemantics.serverRequest(builder, "GET", uri, URI.create("https://example.test:8443/"), "/a/{id}");
@@ -118,7 +132,7 @@ class HttpPolicyBaselineTest {
         builder.start().end();
         var data = exporter.spanData(1).getFirst();
         assertThat(data.getName(), is("GET /a/{id}"));
-        assertThat(data.getAttributes().get(UrlAttributes.URL_PATH), is("/a/b"));
+        assertThat(data.getAttributes().get(UrlAttributes.URL_PATH), is("/a%2Fb"));
         assertThat(data.getAttributes().get(UrlAttributes.URL_QUERY), is("sig=synthetic&x=a%2Fb"));
         assertThat(data.getAttributes().get(HttpAttributes.HTTP_ROUTE), is("/a/{id}"));
         assertThat(data.getAttributes().get(ServerAttributes.SERVER_PORT), is(8443L));

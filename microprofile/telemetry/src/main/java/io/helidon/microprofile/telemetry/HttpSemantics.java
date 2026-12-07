@@ -16,8 +16,10 @@
 package io.helidon.microprofile.telemetry;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import io.helidon.tracing.Span;
 
@@ -39,7 +41,7 @@ final class HttpSemantics {
     static final List<Double> SERVER_DURATION_BOUNDARIES = List.of(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25,
                                                                  0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0);
     private static final Set<String> METHODS = Set.of("GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT",
-                                                      "OPTIONS", "TRACE", "PATCH");
+                                                      "OPTIONS", "TRACE", "PATCH", "QUERY");
     private static final Set<Response.Status.Family> CLIENT_ERRORS = Set.of(Response.Status.Family.CLIENT_ERROR,
                                                                           Response.Status.Family.SERVER_ERROR);
 
@@ -47,7 +49,16 @@ final class HttpSemantics {
     }
 
     static String method(String method) {
-        return METHODS.contains(method) ? method : "_OTHER";
+        return method(method, METHODS);
+    }
+
+    static String method(String method, Set<String> knownMethods) {
+        return knownMethods.contains(method) ? method : "_OTHER";
+    }
+
+    static Set<String> knownMethods(String configured) {
+        return configured == null ? METHODS : Arrays.stream(configured.split(","))
+                .map(String::trim).filter(method -> !method.isEmpty()).collect(Collectors.toUnmodifiableSet());
     }
 
     static String clientSpanName(String method) {
@@ -61,7 +72,7 @@ final class HttpSemantics {
     static void clientRequest(Span.Builder<?> builder, String method, URI uri) {
         builder.tag(HttpAttributes.HTTP_REQUEST_METHOD.getKey(), method)
                 .tag(UrlAttributes.URL_SCHEME.getKey(), uri.getScheme())
-                .tag(UrlAttributes.URL_FULL.getKey(), uri.toString())
+                .tag(UrlAttributes.URL_FULL.getKey(), clientUrl(uri))
                 .tag(ServerAttributes.SERVER_ADDRESS.getKey(), uri.getHost())
                 .tag(ServerAttributes.SERVER_PORT.getKey(), uri.getPort());
     }
@@ -69,7 +80,7 @@ final class HttpSemantics {
     static void serverRequest(Span.Builder<?> builder, String method, URI uri, URI baseUri, String route) {
         builder.tag(HttpAttributes.HTTP_REQUEST_METHOD.getKey(), method)
                 .tag(UrlAttributes.URL_SCHEME.getKey(), uri.getScheme())
-                .tag(UrlAttributes.URL_PATH.getKey(), uri.getPath())
+                .tag(UrlAttributes.URL_PATH.getKey(), uri.getRawPath())
                 .tag(HttpAttributes.HTTP_ROUTE.getKey(), route)
                 .tag(ServerAttributes.SERVER_ADDRESS.getKey(), baseUri.getHost())
                 .tag(ServerAttributes.SERVER_PORT.getKey(), baseUri.getPort());
@@ -126,5 +137,17 @@ final class HttpSemantics {
 
     private static String spanMethod(String method) {
         return method.equals("_OTHER") ? "HTTP" : method;
+    }
+
+    private static String clientUrl(URI uri) {
+        String url = uri.toString();
+        String authority = uri.getRawAuthority();
+        int separator = authority == null ? -1 : authority.lastIndexOf('@');
+        if (separator < 0) {
+            return url;
+        }
+        // Work with raw components so redaction never decodes or re-encodes the request target.
+        int authorityStart = url.indexOf("//") + 2;
+        return url.substring(0, authorityStart) + url.substring(authorityStart + separator + 1);
     }
 }

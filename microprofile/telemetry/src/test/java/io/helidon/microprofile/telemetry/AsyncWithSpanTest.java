@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 import io.helidon.common.testing.junit5.MatcherWithRetry;
+import io.helidon.microprofile.telemetry.spi.HelidonTelemetryContainerFilterHelper;
 import io.helidon.microprofile.testing.AddBean;
 import io.helidon.microprofile.testing.AddConfig;
 import io.helidon.microprofile.testing.junit5.HelidonTest;
@@ -52,6 +53,8 @@ import jakarta.ws.rs.client.WebTarget;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
+import jakarta.ws.rs.container.ContainerResponseContext;
+import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.MediaType;
@@ -80,6 +83,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @AddBean(AsyncWithSpanTest.SendProbe.class)
 @AddBean(AsyncWithSpanTest.FailureMapper.class)
 @AddBean(AsyncWithSpanTest.AsyncBean.class)
+@AddBean(AsyncWithSpanTest.Veto.class)
+@AddBean(AsyncWithSpanTest.ResponseProbe.class)
 @AddConfig(key = "otel.sdk.disabled", value = "false")
 @AddConfig(key = "otel.traces.exporter", value = "in-memory")
 class AsyncWithSpanTest {
@@ -153,6 +158,41 @@ class AsyncWithSpanTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void tracingVetoKeepsMethodContextInResumedFiltersAndExceptionMappers(boolean failed) throws Exception {
+        control.veto = true;
+        control.allowWrite.countDown();
+        var result = target.path("async-with-span/" + (failed ? "failed" : "stage")).request().async().get();
+        Thread worker = null;
+        try {
+            assertThat(control.entered.await(5, TimeUnit.SECONDS), is(true));
+            worker = Thread.ofVirtual().start(() -> {
+                if (failed) {
+                    control.stage.completeExceptionally(new TestFailure());
+                } else {
+                    control.stage.complete("done");
+                }
+            });
+            try (var response = result.get(10, TimeUnit.SECONDS)) {
+                assertThat(response.getStatus(), is(failed ? 503 : 200));
+                response.readEntity(String.class);
+            }
+            var spans = exporter.spanData(3);
+            assertThat(spans.stream().anyMatch(span -> span.getKind() == SpanKind.SERVER), is(false));
+            assertThat(control.responseSpanId, is(control.span.getSpanContext().getSpanId()));
+            assertThat(control.writerSpanId, is(control.span.getSpanContext().getSpanId()));
+            if (failed) {
+                assertThat(control.mapperSpanId, is(control.span.getSpanContext().getSpanId()));
+            }
+        } finally {
+            control.release();
+            if (worker != null) {
+                worker.join(5000);
+            }
+        }
+    }
+
     @Test
     void suspendedCancellationEndsAfterResponseWithoutEntity() throws Exception {
         var response = target.path("async-with-span/suspended").request().async().get();
@@ -203,6 +243,9 @@ class AsyncWithSpanTest {
         volatile Context context;
         volatile AsyncResponse response;
         volatile String writerSpanId;
+        volatile String responseSpanId;
+        volatile String mapperSpanId;
+        volatile boolean veto;
         volatile boolean recordingAtSend;
 
         @Inject
@@ -231,6 +274,9 @@ class AsyncWithSpanTest {
             context = null;
             response = null;
             writerSpanId = null;
+            responseSpanId = null;
+            mapperSpanId = null;
+            veto = false;
         }
 
         void release() {
@@ -371,9 +417,34 @@ class AsyncWithSpanTest {
 
     @Provider
     public static class FailureMapper implements ExceptionMapper<TestFailure> {
+        @Inject
+        Control control;
         @Override
         public Response toResponse(TestFailure failure) {
+            control.mapperSpanId = Span.current().getSpanContext().getSpanId();
             return Response.status(503).type(MediaType.TEXT_PLAIN).entity("failed").build();
         }
     }
+    @ApplicationScoped
+    public static class Veto implements HelidonTelemetryContainerFilterHelper {
+        @Inject
+        Control control;
+
+        @Override
+        public boolean shouldStartSpan(ContainerRequestContext request) {
+            return !control.veto;
+        }
+    }
+
+    @Provider
+    public static class ResponseProbe implements ContainerResponseFilter {
+        @Inject
+        Control control;
+
+        @Override
+        public void filter(ContainerRequestContext request, ContainerResponseContext response) {
+            control.responseSpanId = Span.current().getSpanContext().getSpanId();
+        }
+    }
+
 }

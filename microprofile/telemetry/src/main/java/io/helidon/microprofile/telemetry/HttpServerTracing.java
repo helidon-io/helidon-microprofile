@@ -18,6 +18,7 @@ package io.helidon.microprofile.telemetry;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import io.helidon.microprofile.telemetry.spi.HelidonTelemetryContainerFilterHelper;
 import io.helidon.tracing.Span;
@@ -33,7 +34,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 /**
@@ -63,12 +63,14 @@ final class HttpServerTracing {
     private final Tracer helidonTracer;
     private final List<HelidonTelemetryContainerFilterHelper> helpers;
     private final TextMapPropagator propagator;
+    private final Set<String> knownMethods;
 
     @Inject
     HttpServerTracing(Tracer helidonTracer, Instance<HelidonTelemetryContainerFilterHelper> helpers, TelemetrySdk sdk) {
         this.helidonTracer = helidonTracer;
         this.helpers = helpers.stream().toList();
         this.propagator = sdk.telemetry().getPropagators().getTextMapPropagator();
+        this.knownMethods = sdk.knownMethods();
     }
 
     boolean shouldStartSpan(ContainerRequestContext request) {
@@ -93,7 +95,7 @@ final class HttpServerTracing {
 
     Span start(ContainerRequestContext request, String route, Instant started) {
         Optional<SpanContext> parent = parentSpanContext(request);
-        String method = HttpSemantics.method(request.getMethod());
+        String method = HttpSemantics.method(request.getMethod(), knownMethods);
         var spanBuilder = helidonTracer.spanBuilder(HttpSemantics.serverSpanName(method, route))
                 .kind(Span.Kind.SERVER)
                 .update(builder -> HttpSemantics.serverRequest(builder, method, request.getUriInfo().getRequestUri(),
@@ -105,10 +107,6 @@ final class HttpServerTracing {
                 });
         // Matching decides whether to create a span, but its interval includes pre-matching work.
         return started == null ? spanBuilder.start() : spanBuilder.start(started);
-    }
-
-    void response(Span span, ContainerResponseContext response) {
-        HttpSemantics.serverResponse(span, response.getStatus(), response.getStatusInfo().getFamily());
     }
 
     private Optional<SpanContext> parentSpanContext(ContainerRequestContext requestContext) {

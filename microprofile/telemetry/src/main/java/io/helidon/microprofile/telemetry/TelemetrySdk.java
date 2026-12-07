@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
@@ -36,6 +37,7 @@ import io.helidon.tracing.providers.opentelemetry.HelidonOpenTelemetry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.common.ComponentLoader;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.context.propagation.TextMapPropagator;
 import io.opentelemetry.instrumentation.runtimetelemetry.RuntimeTelemetry;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
@@ -66,12 +68,14 @@ import jakarta.inject.Inject;
 @ApplicationScoped
 class TelemetrySdk {
     private static final String DISABLED = "otel.sdk.disabled";
+    private static final String KNOWN_METHODS = "otel.instrumentation.http.known-methods";
     private final Config helidonConfig;
     private final org.eclipse.microprofile.config.Config config;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition drained = lock.newCondition();
     private volatile State state = State.NEW;
     private volatile OpenTelemetry telemetry = OpenTelemetry.noop();
+    private Set<String> knownMethods = HttpSemantics.knownMethods(null);
     private OpenTelemetrySdk owned;
     private RuntimeTelemetry runtimeMetrics;
     private LogBridge logBridge;
@@ -93,6 +97,10 @@ class TelemetrySdk {
 
     OpenTelemetry telemetry() {
         return telemetry;
+    }
+
+    Set<String> knownMethods() {
+        return knownMethods;
     }
 
     boolean runtimeEnabled() {
@@ -163,6 +171,9 @@ class TelemetrySdk {
                     properties.put(DISABLED, "false");
                 }
                 if (HelidonOpenTelemetry.AgentDetector.useExistingGlobalOpenTelemetry(helidonConfig)) {
+                    knownMethods = HttpSemantics.knownMethods(runtimeEnabled
+                            ? System.getProperty(KNOWN_METHODS, System.getenv("OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"))
+                            : properties.get(KNOWN_METHODS));
                     telemetry = GlobalOpenTelemetry.get();
                     enabled = !agentPresent && !Boolean.parseBoolean(properties.get(DISABLED));
                 } else {
@@ -177,6 +188,7 @@ class TelemetrySdk {
                             .addResourceCustomizer((resource, effective) -> {
                                 // This callback sees the final properties, including ServiceLoader customizers.
                                 enabled = !effective.getBoolean(DISABLED, true);
+                                knownMethods = HttpSemantics.knownMethods(effective.getString(KNOWN_METHODS));
                                 return resource;
                             })
                             .setComponentLoader(components(loader == null ? TelemetrySdk.class.getClassLoader() : loader,
@@ -346,8 +358,9 @@ class TelemetrySdk {
     private static Map<String, String> properties(org.eclipse.microprofile.config.Config config) {
         Map<String, String> result = new HashMap<>();
         for (String name : config.getPropertyNames()) {
-            String canonical = name.startsWith("OTEL_")
+            String normalized = name.startsWith("OTEL_")
                     ? name.toLowerCase(Locale.ROOT).replace('_', '.') : name;
+            String canonical = normalized.equals("otel.instrumentation.http.known.methods") ? KNOWN_METHODS : normalized;
             if (canonical.startsWith("otel.")) {
                 config.getOptionalValue(canonical, String.class)
                         .or(() -> config.getOptionalValue(name, String.class))
@@ -371,6 +384,9 @@ class TelemetrySdk {
         logContext = new LogBridgeContext(telemetry) {
             @Override
             protected void runIfActive(Runnable operation) {
+                if (!runtimeEnabled && LogBridgeContext.origin(Context.current()) != LogBridgeContext.Origin.APPLICATION) {
+                    return;
+                }
                 var lease = acquire();
                 if (lease == null) {
                     return;

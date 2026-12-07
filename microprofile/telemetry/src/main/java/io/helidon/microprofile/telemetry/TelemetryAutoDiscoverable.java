@@ -62,6 +62,7 @@ public class TelemetryAutoDiscoverable implements AutoDiscoverable {
             }
 
             ctx.register(HttpClientTelemetryFilter.class);
+            ctx.register(HttpClientTelemetryWriter.class);
         } catch (IllegalStateException _) {
             LOGGER.log(System.Logger.Level.TRACE,
                        "Skipping Jersey client telemetry because no active CDI container is available");

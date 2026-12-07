@@ -15,13 +15,17 @@
  */
 package io.helidon.microprofile.telemetry;
 
+import io.helidon.telemetry.logging.LogBridgeContext;
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Span;
 
 import io.opentelemetry.context.Context;
+import jakarta.ws.rs.core.Response;
 
 /**
- * Keeps the server span alive through send, with thread-confined activations for Jersey processing phases.
+ * Coordinates an optional server span and application log origin with thread-confined activations for Jersey phases.
+ * An origin-only instance covers pre-matching work and response processing when tracing is vetoed;
+ * it uses the observation and method-span reservations without owning another SDK lease.
  * Each phase's terminal event runs on the thread that entered that phase, including async resumption.
  * Phase activations are paired across Jersey callbacks, so they use an explicitly managed thread-local
  * stack rather than a lexically bound scoped value. Closing the last activation removes its thread-local
@@ -36,6 +40,7 @@ final class HttpServerSpan {
     private final SpanLifecycle completion;
     private final HttpServerObservation observation;
     private final Context propagated;
+    private volatile int selectedStatus;
 
     HttpServerSpan(Span span, TelemetrySdk.Lease lease, HttpServerObservation observation) {
         this.completion = new SpanLifecycle(span, lease, true);
@@ -49,6 +54,12 @@ final class HttpServerSpan {
         this.propagated = propagated;
     }
 
+    HttpServerSpan(HttpServerObservation observation) {
+        this.completion = null;
+        this.observation = observation;
+        this.propagated = null;
+    }
+
     boolean tracing() {
         return completion != null;
     }
@@ -58,19 +69,27 @@ final class HttpServerSpan {
     }
 
     void activate(Phase phase) {
-        Scope scope = completion == null ? new PropagationScope(propagated.makeCurrent())
-                : phase == Phase.METHOD || phase == Phase.REQUEST_FILTERS ? completion.activate() : activateResponse();
+        Scope scope;
+        if (phase == Phase.METHOD || phase == Phase.REQUEST_FILTERS) {
+            scope = completion != null ? completion.activate()
+                    : new PropagationScope(LogBridgeContext.withOrigin(propagated == null ? Context.current() : propagated,
+                                                                      LogBridgeContext.Origin.APPLICATION).makeCurrent());
+        } else {
+            scope = activateResponse();
+        }
         if (scope != null) {
             ACTIVATIONS.set(new Activation(this, phase, scope, ACTIVATIONS.get()));
         }
     }
 
     Scope activateResponse() {
-        if (completion == null) {
-            return new PropagationScope(propagated.makeCurrent());
-        }
         var method = observation == null ? null : observation.methodSpan();
-        return method == null ? completion.activate() : method.activate();
+        if (method != null) {
+            return method.activate();
+        }
+        return completion != null ? completion.activate()
+                : new PropagationScope(LogBridgeContext.withOrigin(propagated == null ? Context.current() : propagated,
+                                                                  LogBridgeContext.Origin.APPLICATION).makeCurrent());
     }
 
     void returned(Throwable failure) {
@@ -81,8 +100,19 @@ final class HttpServerSpan {
 
     void complete(Throwable failure) {
         if (completion != null) {
-            completion.responseCompleted(observation == null ? null : observation.endTime(), failure, NO_OP);
+            try {
+                int status = observation == null ? failure == null ? selectedStatus : 0 : observation.status();
+                if (status != 0) {
+                    HttpSemantics.serverResponse(completion.span(), status, Response.Status.Family.familyOf(status));
+                }
+            } finally {
+                completion.responseCompleted(observation == null ? null : observation.endTime(), failure, NO_OP);
+            }
         }
+    }
+
+    void response(int status) {
+        selectedStatus = status;
     }
 
     void completeResponse(Throwable failure) {
