@@ -22,17 +22,18 @@ import io.helidon.microprofile.testing.AddBean;
 import io.helidon.microprofile.testing.AddConfig;
 import io.helidon.microprofile.testing.junit5.HelidonTest;
 
+import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.client.WebTarget;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 
 @HelidonTest
 @AddBean(TestSpanExporter.class)
@@ -46,26 +47,44 @@ class TestSpanSelectivity {
     @Inject
     private TestSpanExporter testSpanExporter;
 
-    @BeforeEach
-    void clearSpanData() {
-        testSpanExporter.clear();
+    static void assertPersonalizedSpans(List<SpanData> spans) {
+        assertThat("Personalized greeting span data", spans, hasSize(1));
+        assertThat(spans.getFirst().getKind(), is(SpanKind.CLIENT));
+        assertThat(spans.getFirst().getName(), is("GET"));
     }
 
     @Test
-    void checkSpansForDefaultGreeting() {
-        Response response = webTarget.path("/greet").request(MediaType.TEXT_PLAIN).get();
-        assertThat("Request status", response.getStatus(), is(200));
-
-        List<SpanData> spanData = testSpanExporter.spanData(2); // Automatic GET span plus the resource span
-        assertThat("Span data", spanData, hasSize(2));
+    void checkSpansForDefaultGreeting() throws InterruptedException {
+        var spans = request("/greet", "Hello World!");
+        assertThat("Default greeting span data", spans, hasSize(2));
+        var client = spans.stream().filter(span -> span.getKind() == SpanKind.CLIENT).toList();
+        var server = spans.stream().filter(span -> span.getKind() == SpanKind.SERVER).toList();
+        assertThat(client, hasSize(1));
+        assertThat(server, hasSize(1));
+        assertThat(client.getFirst().getName(), is("GET"));
+        assertThat(server.getFirst().getName(), is("GET /greet"));
+        assertThat(server.getFirst().getParentSpanId(), is(client.getFirst().getSpanId()));
     }
 
     @Test
     void checkSpansForPersonalizedGreeting() throws InterruptedException {
-        Response response = webTarget.path("/greet/Joe").request(MediaType.TEXT_PLAIN).get();
-        assertThat("Request status", response.getStatus(), is(200));
+        assertPersonalizedSpans(request("/greet/Joe", "Hello Joe!"));
+    }
 
-        List<SpanData> spanData = testSpanExporter.spanData(Duration.ofSeconds(2));
-        assertThat("Span data", spanData, hasSize(1));
+    private List<SpanData> request(String path, String greeting) throws InterruptedException {
+        var observation = testSpanExporter.observe();
+        try (var _ = observation.context().makeCurrent();
+             Response response = webTarget.path(path).request(MediaType.TEXT_PLAIN).get()) {
+            assertThat("Request status", response.getStatus(), is(200));
+            assertThat(response.readEntity(String.class), is(greeting));
+        }
+        // For these synchronous resources, client/server span creation precedes response output.
+        // Consuming the response closes that start boundary, but its span-end callbacks can still be running.
+        var spans = observation.await(Duration.ofSeconds(10));
+        for (var span : spans) {
+            assertThat(span.getTraceId(), is(observation.traceId()));
+            assertThat(span.getParentSpanId(), not("0000000000000000"));
+        }
+        return spans;
     }
 }
