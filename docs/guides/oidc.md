@@ -338,12 +338,20 @@ server.sockets.0.port=7988
 security.oidc.routing=public
 ```
 
-With this configuration the callback in this guide is served on the `public`
-listener. Configure the public-facing URL and the identity provider's allowed
-redirect URI to match. The callbacks use the provider's existing paths, including
-`redirect-uri`. Omitting `security.oidc.routing`, leaving it blank, or setting it
-to `@default` preserves the usual default routing and its inheritance by named
-listeners. An unknown listener name fails server startup.
+For this example, update the OIDC provider's `frontend-uri` in `application.yaml`
+to `http://localhost:7988`. Keep `redirect-uri` set to `/oidc/redirect`.
+In the Keycloak client settings, set **Valid Redirect URIs** to
+`http://localhost:7988/oidc/redirect`.
+
+Open `http://localhost:7988/greet` to start sign-in. Helidon redirects the browser
+back to the original path and query on the callback's origin. Use the same
+browser-visible scheme, host, and port for the protected resource and the
+callback. If you start on port 7987 and the callback runs on 7988, the browser
+returns to port 7988.
+
+Omitting `security.oidc.routing`, leaving it blank, or setting it to `@default`
+preserves the default routing and its inheritance by named listeners. When
+security is enabled, an unknown listener name fails server startup.
 
 ### Secure Your Application
 
@@ -384,6 +392,9 @@ java -jar target/helidon-quickstart-mp.jar
 The tests must be skipped, otherwise it produces test failure. As the `/greet`
 endpoint for GET request is now protected, its access is limited, and the tests
 are not built to take oidc security in account.
+
+The following URLs use the default listener. If you configured the `public`
+listener above, use port 7988 for each application URL.
 
 1.  Open your favourite browser and try to access
     `http://localhost:7987/greet/Michael`.

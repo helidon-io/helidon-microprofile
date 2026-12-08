@@ -197,14 +197,14 @@ class OidcLifecycleTest {
         void start() {
             // Disabling security must avoid accessing the server extension, even without
             // io.helidon.microprofile.cdi.CdiExtension.
-            container = createInitializer(Map.of("security.enabled", "false"))
+            container = createInitializer(Map.of("security.enabled", "false", "security.oidc.routing", "missing"))
                     .disableDiscovery()
                     .addExtensions(new OidcCdiExtension())
                     .initialize();
         }
 
         @Test
-        void startsWithoutServerIntegration() {
+        void ignoresUnknownListenerWithoutServerIntegration() {
             assertThat(container.isRunning(), is(true));
         }
     }

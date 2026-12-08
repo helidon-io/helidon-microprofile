@@ -41,7 +41,8 @@ For OIDC provider settings, see [Configuration options][io-helidon-secur].
 
 In Helidon MP, `security.oidc.routing` selects the existing server listener that
 serves the OIDC callback and enabled logout endpoint. It defaults to `@default`.
-An unknown listener name fails server startup. See [Serve OIDC on a Named
+When security is enabled, an unknown listener name fails server startup. With
+`security.enabled=false`, Helidon ignores `security.oidc.routing`. See [Serve OIDC on a Named
 Listener](../guides/oidc.md#serve-oidc-on-a-named-listener) for an example.
 
 ### Configuration Example
