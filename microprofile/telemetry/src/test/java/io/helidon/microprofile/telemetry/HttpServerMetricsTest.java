@@ -71,7 +71,7 @@ class HttpServerMetricsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"commit", "failure", "before-headers", "header-write", "prepared-only"})
+    @ValueSource(strings = {"commit", "failure", "before-headers", "header-write", "prepared-only", "failed-first-write"})
     @SuppressWarnings("unchecked")
     void transportFailureReportsOnlyASentStatusAndIsMeasuredOnce(String notification) {
         var failure = new IllegalStateException("Synthetic transport failure with private details");
@@ -82,7 +82,7 @@ class HttpServerMetricsTest {
                 new Class<?>[] {ServerResponse.class}, (proxy, method, _) -> switch (method.getName()) {
                     case "whenSent" -> proxy;
                     case "status" -> Status.OK_200;
-                    case "isSent" -> false;
+                    case "isSent" -> notification.equals("failed-first-write");
                     case "bytesWritten" -> sentBytes.get();
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
@@ -148,7 +148,7 @@ class HttpServerMetricsTest {
         var point = points.iterator().next();
         assertThat(point.getCount(), is(1L));
         if (notification.equals("before-headers") || notification.equals("header-write")
-                || notification.equals("prepared-only")) {
+                || notification.equals("prepared-only") || notification.equals("failed-first-write")) {
             assertThat("An unsent response status is absent", point.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE),
                        nullValue());
         } else {

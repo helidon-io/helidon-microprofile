@@ -77,9 +77,9 @@ final class HttpServerObservation {
     }
 
     int status() {
-        // A selected status is not evidence that a response was written. Include it only after
-        // transport output began, or after a complete response (including an empty response) was sent.
-        return response != null && (response.isSent() || response.bytesWritten() > 0) ? response.status().code() : 0;
+        // isSent marks the selected response before transport I/O. Only successful transport
+        // output proves that a status was sent; the byte count includes headers for empty responses.
+        return response != null && response.bytesWritten() > 0 ? response.status().code() : 0;
     }
 
     String route() {
