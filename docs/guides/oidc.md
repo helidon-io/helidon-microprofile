@@ -325,6 +325,34 @@ Replace the old port into `application.yaml`:
 frontend-uri: "http://localhost:{Your-new-port}"
 ```
 
+### Serve OIDC on a Named Listener
+
+Helidon MP registers OIDC on the default HTTP routing. To serve the callback and
+enabled logout endpoint on an existing named listener, set `security.oidc.routing`
+to its name. For example, add the following settings alongside your OIDC provider
+configuration:
+
+```properties
+server.sockets.0.name=public
+server.sockets.0.port=7988
+security.oidc.routing=public
+```
+
+For this example, update the OIDC provider's `frontend-uri` in `application.yaml`
+to `http://localhost:7988`. Keep `redirect-uri` set to `/oidc/redirect`.
+In the Keycloak client settings, set **Valid Redirect URIs** to
+`http://localhost:7988/oidc/redirect`.
+
+Open `http://localhost:7988/greet` to start sign-in. Helidon redirects the browser
+back to the original path and query on the callback's origin. Use the same
+browser-visible scheme, host, and port for the protected resource and the
+callback. If you start on port 7987 and the callback runs on 7988, the browser
+returns to port 7988.
+
+Omitting `security.oidc.routing`, leaving it blank, or setting it to `@default`
+preserves the default routing and its inheritance by named listeners. When
+security is enabled, an unknown listener name fails server startup.
+
 ### Secure Your Application
 
 The `GreetResource` class is a JAX-RS resource available at the endpoint
@@ -364,6 +392,9 @@ java -jar target/helidon-quickstart-mp.jar
 The tests must be skipped, otherwise it produces test failure. As the `/greet`
 endpoint for GET request is now protected, its access is limited, and the tests
 are not built to take oidc security in account.
+
+The following URLs use the default listener. If you configured the `public`
+listener above, use port 7988 for each application URL.
 
 1.  Open your favourite browser and try to access
     `http://localhost:7987/greet/Michael`.
