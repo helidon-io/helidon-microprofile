@@ -29,6 +29,11 @@
     <name>Helidon MicroProfile Telemetry Logging Logback Integration</name>
     <dependencies>
         <dependency>
+            <groupId>io.helidon.microprofile.security</groupId>
+            <artifactId>helidon-microprofile-security</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.helidon.telemetry</groupId>
             <artifactId>helidon-telemetry-logging</artifactId>
             <scope>test</scope>

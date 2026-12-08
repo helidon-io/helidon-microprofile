@@ -74,7 +74,6 @@ final class HttpServerTelemetry implements RequestEventListener {
             return;
         }
         HttpServerObservation observation = null;
-        HttpServerSpan origin = null;
         try {
             String method = HttpSemantics.method(request.getMethod(), knownMethods);
             String scheme = request.getUriInfo().getRequestUri().getScheme();
@@ -83,14 +82,9 @@ final class HttpServerTelemetry implements RequestEventListener {
             var jerseyRequest = (ContainerRequest) request;
             jerseyRequest.setWriter(new TelemetryResponseWriter(jerseyRequest.getResponseWriter(), observation));
             observation.observeResponse(response);
-            origin = new HttpServerSpan(observation);
-            request.setProperty(HttpServerSpan.PROPERTY, origin);
-            origin.activate(HttpServerSpan.Phase.REQUEST_FILTERS);
         } catch (RuntimeException | Error e) {
             try {
-                if (origin != null) {
-                    origin.finished(false, e);
-                } else if (observation != null) {
+                if (observation != null) {
                     observation.complete(e);
                 }
             } catch (RuntimeException | Error cleanup) {
@@ -117,7 +111,6 @@ final class HttpServerTelemetry implements RequestEventListener {
             return;
         }
         var ownerObservation = HttpServerObservation.from(request.getProperty(HttpServerObservation.PROPERTY));
-        var origin = request.getProperty(HttpServerSpan.PROPERTY) instanceof HttpServerSpan existing ? existing : null;
         telemetryRequest.initialize(resourceInfo.getResourceMethod(), ownerObservation);
         boolean startSpan = tracing.shouldStartSpan(request);
         // Helpers may mutate request properties, but the original observation still owns the measurement.
@@ -126,7 +119,7 @@ final class HttpServerTelemetry implements RequestEventListener {
             ownerObservation.route(route);
         }
         if (!startSpan) {
-            if (ownerObservation != null && origin == null) {
+            if (ownerObservation != null) {
                 var context = new HttpServerSpan(ownerObservation);
                 request.setProperty(HttpServerSpan.PROPERTY, context);
                 context.activate(HttpServerSpan.Phase.REQUEST_FILTERS);
@@ -141,9 +134,6 @@ final class HttpServerTelemetry implements RequestEventListener {
         HttpServerSpan lifecycle = null;
         Throwable failure = null;
         try {
-            if (origin != null) {
-                origin.deactivate(HttpServerSpan.Phase.REQUEST_FILTERS);
-            }
             span = tracing.start(request, route, ownerObservation == null ? null : ownerObservation.startTime());
             lifecycle = new HttpServerSpan(span, lease, ownerObservation);
             request.setProperty(HttpServerSpan.PROPERTY, lifecycle);

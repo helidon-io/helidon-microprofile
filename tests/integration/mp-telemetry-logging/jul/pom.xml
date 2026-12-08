@@ -29,6 +29,11 @@
     <name>Helidon MicroProfile Telemetry Logging JUL Integration</name>
     <dependencies>
         <dependency>
+            <groupId>io.helidon.microprofile.security</groupId>
+            <artifactId>helidon-microprofile-security</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.helidon.telemetry</groupId>
             <artifactId>helidon-telemetry-logging</artifactId>
             <scope>test</scope>
@@ -85,6 +90,17 @@
         </dependency>
     </dependencies>
     <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <java.util.logging.config.file>${project.basedir}/../src/test/resources/logging.properties</java.util.logging.config.file>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
         <testSourceDirectory>../src/test/java</testSourceDirectory>
         <testResources>
             <testResource><directory>../src/test/resources</directory></testResource>

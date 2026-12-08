@@ -24,7 +24,7 @@ import jakarta.ws.rs.core.Response;
 
 /**
  * Coordinates an optional server span and application log origin with thread-confined activations for Jersey phases.
- * An origin-only instance covers pre-matching work and response processing when tracing is vetoed;
+ * An origin-only instance covers matched application work and response processing when tracing is vetoed;
  * it uses the observation and method-span reservations without owning another SDK lease.
  * Each phase's terminal event runs on the thread that entered that phase, including async resumption.
  * Phase activations are paired across Jersey callbacks, so they use an explicitly managed thread-local

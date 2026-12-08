@@ -86,6 +86,9 @@ public class LoggingIntegrationTest {
 
     @Test
     void cdiSelectedSdkCapturesCorrelatedSystemLogsOnce() throws InterruptedException {
+        assertThat("The real framework diagnostic is enabled",
+                   System.getLogger("io.helidon.microprofile.security.SecurityFilter").isLoggable(System.Logger.Level.TRACE),
+                   is(true));
         RECORDS.clear();
         for (var excluded : List.of(LogBridgeContext.Origin.RUNTIME, LogBridgeContext.Origin.UNKNOWN)) {
             try (var _ = LogBridgeContext.withOrigin(Context.current(), excluded).makeCurrent()) {
@@ -129,6 +132,8 @@ public class LoggingIntegrationTest {
                 .filter(log -> log.getBodyValue().asString().startsWith("integration-")).count(), is(2L));
         assertThat("Runtime and unknown records stay out of the application SDK", RECORDS.stream()
                 .filter(log -> log.getBodyValue().asString().startsWith("excluded-origin-")).count(), is(0L));
+        assertThat("The real security filter diagnostic stays out of application telemetry", RECORDS.stream()
+                .filter(log -> log.getBodyValue().asString().startsWith("Filter after authentication.")).count(), is(0L));
         assertThat("Exporter diagnostics must not feed back into capture", RECORDS.stream()
                 .filter(log -> log.getBodyValue().asString().equals("exporter-diagnostic")).count(), is(0L));
     }

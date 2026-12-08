@@ -44,7 +44,8 @@ loggers that do not propagate to the root route require their own integration.
 
 In application-only mode, automatic capture exports records with application origin;
 runtime and unknown-origin records are discarded from the OpenTelemetry pipeline.
-REST processing and `@WithSpan` execution establish application origin automatically.
+Matched REST resource processing and `@WithSpan` execution establish application origin
+automatically.
 Startup or background code outside those boundaries must establish it explicitly,
 and propagate the resulting OpenTelemetry context to asynchronous work:
 

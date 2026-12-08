@@ -22,11 +22,13 @@ import java.util.concurrent.TimeUnit;
 import io.helidon.microprofile.testing.AddBean;
 import io.helidon.microprofile.testing.AddConfig;
 import io.helidon.microprofile.testing.junit5.HelidonTest;
+import io.helidon.telemetry.logging.LogBridgeContext;
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Tracer;
 
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Context;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -78,6 +80,8 @@ class IngressScopeTest {
         assertThat("Earlier request filters regain their own context in the response chain", control.beforeIngress,
                    is(control.ingress));
         assertThat("Closing ingress restores the outer context", control.afterIngressValid, is(false));
+        assertThat("Closing ingress also restores its caller's log origin", control.afterIngressOrigin,
+                   is(LogBridgeContext.Origin.UNKNOWN));
         assertThat("Response filtering does not resurrect ingress before serialization", control.beforeWriteValid, is(false));
         assertThat("Serialization restores the context it entered", control.afterWriteValid, is(false));
     }
@@ -88,6 +92,7 @@ class IngressScopeTest {
         volatile String ingress;
         volatile String beforeIngress;
         volatile boolean afterIngressValid;
+        volatile LogBridgeContext.Origin afterIngressOrigin;
         volatile boolean beforeWriteValid;
         volatile boolean afterWriteValid;
     }
@@ -147,6 +152,7 @@ class IngressScopeTest {
         @Override
         public void filter(ContainerRequestContext request, ContainerResponseContext response) {
             control.afterIngressValid = Span.current().getSpanContext().isValid();
+            control.afterIngressOrigin = LogBridgeContext.origin(Context.current());
         }
     }
 
