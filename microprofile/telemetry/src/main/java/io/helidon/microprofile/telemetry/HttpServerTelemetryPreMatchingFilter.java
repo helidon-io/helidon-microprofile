@@ -15,6 +15,7 @@
  */
 package io.helidon.microprofile.telemetry;
 
+import io.helidon.webserver.http.ServerRequest;
 import io.helidon.webserver.http.ServerResponse;
 
 import jakarta.annotation.Priority;
@@ -45,6 +46,8 @@ class HttpServerTelemetryPreMatchingFilter implements ContainerRequestFilter, Ap
 
     @Context
     private ServerResponse response;
+    @Context
+    private ServerRequest nativeRequest;
 
     @Inject
     HttpServerTelemetryPreMatchingFilter(HttpServerTelemetry telemetry) {
@@ -62,6 +65,6 @@ class HttpServerTelemetryPreMatchingFilter implements ContainerRequestFilter, Ap
 
     @Override
     public void filter(ContainerRequestContext request) {
-        telemetry.beforeMatching(request, response);
+        telemetry.beforeMatching(request, response, nativeRequest.context().get(HttpServerExchange.class).orElse(null));
     }
 }

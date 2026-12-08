@@ -75,7 +75,8 @@ Helidon supports both automatic and manual instrumentation:
 - Automatic instrumentation creates spans for incoming Jakarta REST requests,
   outgoing Jakarta REST client requests, and MicroProfile REST Client requests.
   It also records `http.server.request.duration` for incoming REST requests through
-  response completion and collects JVM metrics when runtime telemetry is enabled.
+  response completion. Runtime telemetry also measures native HTTP endpoints, including Health
+  and endpoints on management listeners, and collects JVM metrics.
 - The selected logging adapter exports backend records, including `System.Logger`
   records routed through that backend, preserving severity, exceptions, and trace correlation.
 - Manual instrumentation uses OpenTelemetry annotations and APIs from your

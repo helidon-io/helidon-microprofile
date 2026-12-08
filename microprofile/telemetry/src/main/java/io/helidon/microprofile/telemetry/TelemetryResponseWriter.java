@@ -79,7 +79,7 @@ final class TelemetryResponseWriter implements ContainerResponseWriter {
 
     private void completeFailure(Throwable failure) {
         try {
-            observation.complete(failure);
+            observation.writerFailed(failure);
         } catch (RuntimeException | Error cleanup) {
             if (cleanup != failure) {
                 failure.addSuppressed(cleanup);

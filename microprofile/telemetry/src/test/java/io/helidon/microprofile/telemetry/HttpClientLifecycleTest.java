@@ -52,6 +52,7 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.semconv.HttpAttributes;
+import io.opentelemetry.semconv.ErrorAttributes;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -196,6 +197,8 @@ class HttpClientLifecycleTest {
             assertThrows(ProcessingException.class, () -> client.target("http://example.invalid/test").request().get());
             assertThat("Caller context restored after transport failure", Span.current().getSpanContext().isValid(), is(false));
             assertThat(exporter.spanData(1).getFirst().getStatus().getStatusCode(), is(StatusCode.ERROR));
+            assertThat(exporter.spanData(1).getFirst().getAttributes().get(ErrorAttributes.ERROR_TYPE),
+                       is(ProcessingException.class.getName()));
         }
     }
 

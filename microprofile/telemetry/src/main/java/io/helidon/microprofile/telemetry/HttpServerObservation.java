@@ -37,6 +37,7 @@ final class HttpServerObservation {
     private final ReentrantLock lock = new ReentrantLock();
     private final TelemetrySdk.Lease lease;
     private final Consumer<HttpServerObservation> measure;
+    private final boolean transportOwned;
     // Anchor the monotonic duration to epoch time once, without allowing wall-clock adjustments to skew it.
     private final Instant started = Instant.now();
     private final long startedNanos = System.nanoTime();
@@ -51,6 +52,11 @@ final class HttpServerObservation {
     private State state = State.OPEN;
 
     HttpServerObservation(TelemetrySdk.Lease lease, Consumer<HttpServerObservation> measure) {
+        this(lease, measure, false);
+    }
+
+    HttpServerObservation(TelemetrySdk.Lease lease, Consumer<HttpServerObservation> measure, boolean transportOwned) {
+        this.transportOwned = transportOwned;
         this.lease = lease;
         this.measure = measure;
     }
@@ -72,8 +78,18 @@ final class HttpServerObservation {
     }
 
     void observeResponse(ServerResponse response) {
+        observeResponse(response, () -> { });
+    }
+
+    void observeResponse(ServerResponse response, Runnable beforeCompletion) {
         // Retain the concrete fluent return value, not a request-scoped proxy, for deferred completion.
-        this.response = response.whenSent(() -> complete(null));
+        this.response = response.whenSent(() -> {
+            try {
+                beforeCompletion.run();
+            } finally {
+                complete(null);
+            }
+        });
     }
 
     int status() {
@@ -126,6 +142,27 @@ final class HttpServerObservation {
         }
     }
 
+    void jerseyFinished(Throwable failure) {
+        if (!transportOwned) {
+            complete(failure);
+        }
+    }
+
+    void writerFailed(Throwable failure) {
+        if (!transportOwned) {
+            complete(failure);
+            return;
+        }
+        lock.lock();
+        try {
+            if (state == State.OPEN && this.failure == null) {
+                this.failure = failure;
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
     void complete(Throwable failure) {
         SpanLifecycle methodSpan;
         lock.lock();
@@ -138,7 +175,9 @@ final class HttpServerObservation {
             ended = started.plusNanos(elapsedNanos);
             state = State.COMPLETING;
             methodSpan = this.methodSpan;
-            this.failure = failure;
+            if (failure != null) {
+                this.failure = failure;
+            }
         } finally {
             lock.unlock();
         }
@@ -171,7 +210,7 @@ final class HttpServerObservation {
             if (methodSpan == null) {
                 finish.run();
             } else {
-                methodSpan.responseCompleted(failure, finish);
+                methodSpan.responseCompleted(this.failure, finish);
             }
         }
     }

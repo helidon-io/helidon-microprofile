@@ -115,6 +115,12 @@ final class HttpSemantics {
         }
     }
 
+    static void failure(Span span, Throwable failure) {
+        if (failure != null) {
+            span.tag(ErrorAttributes.ERROR_TYPE.getKey(), failure.getClass().getName());
+        }
+    }
+
     static AttributesBuilder serverDurationAttributes(String method, String scheme, int status,
                                                       String route, Throwable failure) {
         var attributes = Attributes.builder()

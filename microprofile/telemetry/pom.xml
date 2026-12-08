@@ -41,6 +41,11 @@
 
     <dependencies>
         <dependency>
+            <groupId>io.helidon.microprofile.health</groupId>
+            <artifactId>helidon-microprofile-health</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>io.helidon.telemetry</groupId>
             <artifactId>helidon-telemetry-logging-sdk</artifactId>
         </dependency>

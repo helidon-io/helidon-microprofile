@@ -22,6 +22,7 @@ import java.util.Set;
 
 import io.helidon.tracing.Scope;
 import io.helidon.tracing.Span;
+import io.helidon.webserver.http.ServerRequest;
 import io.helidon.webserver.http.ServerResponse;
 
 import io.opentelemetry.context.Context;
@@ -68,33 +69,23 @@ final class HttpServerTelemetry implements RequestEventListener {
         return sdk.instrumentationEnabled() || sdk.propagationRequired(request.getHeaders()) ? this : null;
     }
 
-    void beforeMatching(ContainerRequestContext request, ServerResponse response) {
-        var lease = sdk.acquire();
-        if (lease == null) {
-            return;
+    HttpServerExchange exchange(ServerRequest request, ServerResponse response) {
+        var exchange = new HttpServerExchange(() -> observation(request.prologue().method().text(),
+                                                                request.requestedUri().scheme(), response, request));
+        if (sdk.runtimeEnabled()) {
+            exchange.observation();
         }
-        HttpServerObservation observation = null;
-        try {
-            String method = HttpSemantics.method(request.getMethod(), knownMethods);
-            String scheme = request.getUriInfo().getRequestUri().getScheme();
-            observation = new HttpServerObservation(lease, metrics.measurement(method, scheme));
+        return exchange;
+    }
+
+    void beforeMatching(ContainerRequestContext request, ServerResponse response, HttpServerExchange exchange) {
+        var observation = exchange == null
+                ? observation(request.getMethod(), request.getUriInfo().getRequestUri().getScheme(), response, null)
+                : exchange.observation();
+        if (observation != null) {
             request.setProperty(HttpServerObservation.PROPERTY, observation);
             var jerseyRequest = (ContainerRequest) request;
             jerseyRequest.setWriter(new TelemetryResponseWriter(jerseyRequest.getResponseWriter(), observation));
-            observation.observeResponse(response);
-        } catch (RuntimeException | Error e) {
-            try {
-                if (observation != null) {
-                    observation.complete(e);
-                }
-            } catch (RuntimeException | Error cleanup) {
-                if (cleanup != e) {
-                    e.addSuppressed(cleanup);
-                }
-            } finally {
-                lease.close();
-            }
-            throw e;
         }
     }
 
@@ -217,7 +208,7 @@ final class HttpServerTelemetry implements RequestEventListener {
             if (event.getType() == RequestEvent.Type.FINISHED && !event.isResponseWritten()) {
                 var observation = HttpServerObservation.from(request.getProperty(HttpServerObservation.PROPERTY));
                 if (observation != null) {
-                    observation.complete(event.getException());
+                    observation.jerseyFinished(event.getException());
                 }
             }
             return;
@@ -259,5 +250,38 @@ final class HttpServerTelemetry implements RequestEventListener {
             derivedPath.push(mount.endsWith("/") ? mount.substring(0, mount.length() - 1) : mount);
         }
         return String.join("", derivedPath);
+    }
+
+    private HttpServerObservation observation(String method, String scheme, ServerResponse response,
+                                              ServerRequest nativeRequest) {
+        var lease = sdk.acquire();
+        if (lease == null) {
+            return null;
+        }
+        HttpServerObservation observation = null;
+        try {
+            observation = new HttpServerObservation(lease,
+                    metrics.measurement(HttpSemantics.method(method, knownMethods), scheme), nativeRequest != null);
+            var observed = observation;
+            observation.observeResponse(response, () -> {
+                if (observed.route() == null && nativeRequest != null) {
+                    nativeRequest.matchingPattern().filter(pattern -> !pattern.isBlank()).ifPresent(observed::route);
+                }
+            });
+            return observation;
+        } catch (RuntimeException | Error e) {
+            try {
+                if (observation != null) {
+                    observation.complete(e);
+                }
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != e) {
+                    e.addSuppressed(cleanup);
+                }
+            } finally {
+                lease.close();
+            }
+            throw e;
+        }
     }
 }

@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.helidon.common.Api;
+import io.helidon.microprofile.server.ServerCdiExtension;
 import io.helidon.tracing.Span;
 import io.helidon.tracing.Tracer;
 import io.helidon.tracing.Tracing;
@@ -32,6 +33,7 @@ import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Initialized;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.AnnotatedMethod;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeforeBeanDiscovery;
@@ -202,10 +204,14 @@ public class TelemetryCdiExtension implements Extension {
     }
 
     void finish(@Observes @Priority(Interceptor.Priority.LIBRARY_BEFORE) @Initialized(ApplicationScoped.class) Object startup,
-                Tracer tracer) {
+                Tracer tracer, TelemetrySdk sdk, HttpServerTelemetry telemetry,
+                Instance<ServerCdiExtension> server) {
         // Forcing CDI to get us a tracer and then invoking one of the bean's methods triggers the producer to do its
         // initialization during start up.
         tracer.enabled();
+        if (sdk.instrumentationEnabled() && server.isResolvable()) {
+            server.get().addFeature(new HttpServerTelemetryFeature(telemetry));
+        }
         LOGGER.log(System.Logger.Level.TRACE,
                    () -> "Telemetry tracer initialized as " + tracer.unwrap(io.opentelemetry.api.trace.Tracer.class));
     }

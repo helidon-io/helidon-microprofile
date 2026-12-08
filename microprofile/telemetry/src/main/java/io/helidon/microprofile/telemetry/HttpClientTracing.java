@@ -117,6 +117,7 @@ final class HttpClientTracing {
                                          new RequestContextHeaderInjector(request.getHeaders()));
                 }
             } catch (RuntimeException | Error failure) {
+                HttpSemantics.failure(completion.span(), failure);
                 completion.responseCompleted(failure, NO_OP);
                 throw failure;
             } finally {
@@ -126,6 +127,7 @@ final class HttpClientTracing {
             if (completion == null) {
                 try {
                     if (span != null) {
+                        HttpSemantics.failure(span, failure);
                         span.end(failure);
                     }
                 } finally {
@@ -151,6 +153,7 @@ final class HttpClientTracing {
             try {
                 context.proceed();
             } catch (IOException | RuntimeException | Error failure) {
+                HttpSemantics.failure(completion.span(), failure);
                 completion.failed(failure);
                 throw failure;
             }
@@ -160,6 +163,7 @@ final class HttpClientTracing {
     void complete(ClientRequestContext request, Throwable failure) {
         try {
             if (request.getProperty(SPAN) instanceof SpanLifecycle completion) {
+                HttpSemantics.failure(completion.span(), failure);
                 completion.responseCompleted(failure, NO_OP);
             }
         } finally {

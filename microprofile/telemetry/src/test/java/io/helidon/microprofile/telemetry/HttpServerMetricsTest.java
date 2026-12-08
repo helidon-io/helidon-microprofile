@@ -15,25 +15,35 @@
  */
 package io.helidon.microprofile.telemetry;
 
+import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import io.helidon.common.context.Context;
+import io.helidon.common.uri.UriInfo;
+import io.helidon.http.HttpPrologue;
+import io.helidon.http.Method;
 import io.helidon.http.Status;
 import io.helidon.microprofile.telemetry.spi.HelidonTelemetryContainerFilterHelper;
 import io.helidon.tracing.providers.opentelemetry.HelidonOpenTelemetry;
+import io.helidon.webserver.http.RoutingRequest;
+import io.helidon.webserver.http.RoutingResponse;
 import io.helidon.webserver.http.ServerResponse;
 
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
-import jakarta.enterprise.inject.Instance;
 import io.opentelemetry.semconv.ErrorAttributes;
 import io.opentelemetry.semconv.HttpAttributes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Response;
 import org.glassfish.jersey.internal.MapPropertiesDelegate;
 import org.glassfish.jersey.server.ContainerRequest;
@@ -41,11 +51,13 @@ import org.glassfish.jersey.server.ContainerResponse;
 import org.glassfish.jersey.server.spi.ContainerResponseWriter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,6 +80,57 @@ class HttpServerMetricsTest {
     void close() {
         sdk.close();
         tracingSdk.close();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void lateBufferedCommitFailureCompletesAfterJerseyReportsWritten() {
+        var context = Context.create();
+        var request = (RoutingRequest) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {RoutingRequest.class}, (_, method, _) -> switch (method.getName()) {
+                    case "context" -> context;
+                    case "prologue" -> HttpPrologue.create("HTTP/1.1", "HTTP", "1.1", Method.GET, "/buffered", false);
+                    case "requestedUri" -> UriInfo.builder().build();
+                    case "matchingPattern" -> Optional.empty();
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        var response = (RoutingResponse) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {RoutingResponse.class}, (proxy, method, _) -> switch (method.getName()) {
+                    case "whenSent" -> proxy; // No callback: the first transport write will fail.
+                    case "bytesWritten" -> 0L;
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        var tracer = HelidonOpenTelemetry.create(tracingSdk, tracingSdk.getTracer("late-commit"), Map.of());
+        Instance<HelidonTelemetryContainerFilterHelper> helpers = (Instance<HelidonTelemetryContainerFilterHelper>)
+                Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Instance.class}, (_, _, _) -> Stream.empty());
+        var telemetry = new HttpServerTelemetry(sdk, new HttpServerMetrics(sdk),
+                new HttpServerTracing(tracer, helpers, sdk), new TelemetryRequest());
+        var filter = new HttpServerTelemetryFeature(telemetry);
+        var observed = new AtomicReference<HttpServerObservation>();
+        var failure = new UncheckedIOException(new IOException("Synthetic late transport failure"));
+        try {
+            assertThat(assertThrows(UncheckedIOException.class, () -> filter.filter(() -> {
+                var observation = context.get(HttpServerExchange.class).orElseThrow().observation();
+                observed.set(observation);
+                var lifecycle = new HttpServerSpan(tracer.spanBuilder("buffered").start(), sdk.acquire(), observation);
+                observation.endSpan(() -> lifecycle.complete(observation.failure()));
+                lifecycle.returned(null);
+                lifecycle.finished(true, null); // Jersey finished, before native commit attempts I/O.
+                assertThat(observation.endTime(), nullValue());
+                throw failure;
+            }, request, response)), sameInstance(failure));
+            assertThat("Native failure supplies the missing terminal notification", observed.get().endTime(), notNullValue());
+            assertThat(spans.spanData(1).getFirst().getAttributes().get(ErrorAttributes.ERROR_TYPE),
+                       is(UncheckedIOException.class.getName()));
+            assertThat(observed.get().status(), is(0));
+            // Both the observation and the server span must release their SDK leases.
+            sdk.close();
+            sdk.close();
+        } finally {
+            if (observed.get() != null) {
+                observed.get().complete(failure);
+            }
+        }
     }
 
     @ParameterizedTest
@@ -158,6 +221,9 @@ class HttpServerMetricsTest {
                    spans.spanData(1).getFirst().getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE),
                    is(point.getAttributes().get(HttpAttributes.HTTP_RESPONSE_STATUS_CODE)));
         assertThat(point.getAttributes().get(ErrorAttributes.ERROR_TYPE), is(IllegalStateException.class.getName()));
+        assertThat("Transport failures classify the server span even after successful headers",
+                   spans.spanData(1).getFirst().getAttributes().get(ErrorAttributes.ERROR_TYPE),
+                   is(IllegalStateException.class.getName()));
     }
 
     private ContainerResponse okResponse() {

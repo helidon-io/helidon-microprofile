@@ -105,6 +105,7 @@ final class HttpServerSpan {
                 if (status != 0) {
                     HttpSemantics.serverResponse(completion.span(), status, Response.Status.Family.familyOf(status));
                 }
+                HttpSemantics.failure(completion.span(), failure);
             } finally {
                 completion.responseCompleted(observation == null ? null : observation.endTime(), failure, NO_OP);
             }
@@ -115,16 +116,9 @@ final class HttpServerSpan {
         selectedStatus = status;
     }
 
-    void completeResponse(Throwable failure) {
-        if (observation == null) {
-            complete(failure);
-        } else {
-            observation.complete(failure);
-        }
-    }
-
     void failed(Throwable failure) {
         if (completion != null) {
+            HttpSemantics.failure(completion.span(), failure);
             completion.failed(failure);
         }
         var method = observation == null ? null : observation.methodSpan();
@@ -159,7 +153,11 @@ final class HttpServerSpan {
         }
         try {
             if (!responseWritten) {
-                completeResponse(failure);
+                if (observation == null) {
+                    complete(failure);
+                } else {
+                    observation.jerseyFinished(failure);
+                }
             }
         } catch (RuntimeException | Error e) {
             cleanupFailure = addFailure(cleanupFailure, e);
