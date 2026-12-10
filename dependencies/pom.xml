@@ -44,7 +44,7 @@
         Changing these versions requires approval for a new third party dependency!
         -->
         <version.lib.activemq>5.16.0</version.lib.activemq>
-        <version.lib.bytebuddy>1.18.5</version.lib.bytebuddy>
+        <version.lib.bytebuddy>1.18.17</version.lib.bytebuddy>
         <version.lib.database.messaging>19.3.0.0</version.lib.database.messaging>
         <version.lib.expressly>6.0.0</version.lib.expressly>
         <version.lib.google-findbugs-jsr305>3.0.2</version.lib.google-findbugs-jsr305>
