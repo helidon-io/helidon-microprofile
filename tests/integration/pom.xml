@@ -59,6 +59,7 @@
         <module>restclient-connector</module>
         <module>security</module>
         <module>mp-telemetry</module>
+        <module>mp-telemetry-logging</module>
         <module>mp-jaxrs-preserve-headers</module>
 <!--        <module>crac</module>-->
         <module>mp-metrics-gh-9995</module>

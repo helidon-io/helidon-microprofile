@@ -29,11 +29,6 @@
     <artifactId>helidon-microprofile-tests-integration-mp-telemetry</artifactId>
     <name>Helidon MicroProfile Tests Integration Telemetry</name>
 
-    <properties>
-        <!-- The default for the following is 5000 ms. Reducing it speeds up tests significantly. -->
-        <otel.bsp.schedule.delay>100</otel.bsp.schedule.delay>
-    </properties>
-
     <dependencies>
         <dependency>
             <groupId>io.helidon.microprofile.bundles</groupId>
@@ -87,20 +82,6 @@
                 <executions>
                     <execution>
                         <id>make-index</id>
-                    </execution>
-                </executions>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>default-test</id>
-                        <configuration>
-                            <systemPropertyVariables>
-                                <otel.bsp.schedule.delay>${otel.bsp.schedule.delay}</otel.bsp.schedule.delay>
-                            </systemPropertyVariables>
-                        </configuration>
                     </execution>
                 </executions>
             </plugin>
