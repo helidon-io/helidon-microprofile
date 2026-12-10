@@ -81,7 +81,7 @@
         <version.lib.weld-api>6.0.Final</version.lib.weld-api>
         <version.lib.weld>6.0.4.Final</version.lib.weld>
         <version.lib.crac>1.5.0</version.lib.crac>
-        <version.lib.yasson>3.0.5</version.lib.yasson>
+        <version.lib.yasson>3.0.6</version.lib.yasson>
     </properties>
 
     <dependencyManagement>
@@ -352,10 +352,11 @@
 
             <!-- Section 3: transitive dependencies we manage the version of for convergence/upgrade -->
             <!-- Manage Yasson under both coordinates for dependency convergence including Jersey transitive dependencies. -->
+            <!-- 3.0.5 is the last relocation POM under org.eclipse; the relocated artifact version is managed below. -->
             <dependency>
                 <groupId>org.eclipse</groupId>
                 <artifactId>yasson</artifactId>
-                <version>${version.lib.yasson}</version>
+                <version>3.0.5</version>
             </dependency>
             <dependency>
                 <groupId>org.eclipse.yasson</groupId>
