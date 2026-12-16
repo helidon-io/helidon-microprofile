@@ -25,6 +25,8 @@ security:
     - abac:
       # Adds ABAC Provider - it does not require any configuration
     - oidc:
+        # The test fixture serves the OIDC callback over HTTP.
+        cookie-secure: false
         multi-tenant: true
         tenant-id-style: "token-handler"
         tenant-id-handler:
