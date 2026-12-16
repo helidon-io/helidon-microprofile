@@ -40,9 +40,6 @@ public abstract class AbstractTest {
 
     protected static WireMockServer wireMockServer;
 
-    // The port to match wiremock port in MP Rest Client TCK
-    protected static final int PORT = 8765;
-
     protected WebTarget target(String uri) {
         ClientConfig config = new ClientConfig();
         config.connectorProvider(new HelidonConnectorProvider());
@@ -51,7 +48,7 @@ public abstract class AbstractTest {
     }
 
     protected static String getBaseUri() {
-        return "http://localhost:" + PORT;
+        return wireMockServer.baseUrl();
     }
 
     protected static void setup(Rules rules, Extension[] extensions) {
@@ -60,7 +57,7 @@ public abstract class AbstractTest {
                                 .extensions(extensions)
                                 // debug logging
                                 // .notifier(new ConsoleNotifier(true))
-                                .port(PORT)
+                                .dynamicPort()
         );
         rules.addRules();
         wireMockServer.start();
@@ -68,13 +65,9 @@ public abstract class AbstractTest {
 
     @AfterAll
     public static void tearDown() {
-        wireMockServer.shutdown();
-        while (wireMockServer.isRunning()) {
-            try {
-                Thread.sleep(100L);
-            } catch (InterruptedException e) {
-                // We finish the tests
-            }
+        if (wireMockServer != null) {
+            wireMockServer.stop();
+            wireMockServer = null;
         }
     }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2019, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,9 +16,10 @@
 
 package io.helidon.tests.integration.mp.security.client;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -49,12 +50,15 @@ class MpSecurityClientTest {
 
     @AfterAll
     static void destroyClass() {
-        server.stop();
+        if (server != null) {
+            server.stop();
+            server = null;
+        }
     }
 
     @Test
     void testNotAuthenticated() throws Exception {
-        HttpURLConnection con = (HttpURLConnection) new URL("http://localhost:9998/client").openConnection();
+        HttpURLConnection con = openConnection();
 
         con.connect();
 
@@ -65,7 +69,7 @@ class MpSecurityClientTest {
 
     @Test
     void testAdmin() throws Exception {
-        HttpURLConnection con = (HttpURLConnection) new URL("http://localhost:9998/client").openConnection();
+        HttpURLConnection con = openConnection();
 
         con.setRequestProperty("Authorization", buildBasic("jack", "password"));
         con.connect();
@@ -93,7 +97,7 @@ class MpSecurityClientTest {
 
     @Test
     void testUser() throws Exception {
-        HttpURLConnection con = (HttpURLConnection) new URL("http://localhost:9998/client").openConnection();
+        HttpURLConnection con = openConnection();
 
         con.setRequestProperty("Authorization", buildBasic("john", "password"));
         con.connect();
@@ -117,6 +121,10 @@ class MpSecurityClientTest {
         assertThat("Server should have user role", jsonObject.getBoolean("server.user"), is(true));
 
         con.disconnect();
+    }
+
+    private static HttpURLConnection openConnection() throws IOException {
+        return (HttpURLConnection) URI.create("http://localhost:" + server.port() + "/client").toURL().openConnection();
     }
 
     private String buildBasic(String user, String password) {

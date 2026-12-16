@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2019, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ package io.helidon.tests.functional.multiport;
 import java.util.stream.Stream;
 
 import io.helidon.microprofile.server.ServerCdiExtension;
+import io.helidon.microprofile.testing.Configuration;
 import io.helidon.microprofile.testing.junit5.HelidonTest;
 
 import jakarta.inject.Inject;
@@ -39,6 +40,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
  * Unit test for {@link Main}.
  */
 @HelidonTest
+@Configuration(configSources = "application-test.yaml")
 class MainTest {
     private static final String BIZ_URI = "/hello";
     private static final String BIZ_EXPECTED = "Hello World";
@@ -54,7 +56,6 @@ class MainTest {
     @Inject
     MainTest(ServerCdiExtension server) {
         this.server = server;
-        this.client = ClientBuilder.newClient();
     }
 
     @BeforeAll
@@ -64,7 +65,9 @@ class MainTest {
 
     @AfterAll
     static void destroyClass() {
-        client.close();
+        if (client != null) {
+            client.close();
+        }
     }
 
     static Stream<Params> initParams() {

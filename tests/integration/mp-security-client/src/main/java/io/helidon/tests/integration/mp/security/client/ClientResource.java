@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2019, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,9 +18,11 @@ package io.helidon.tests.integration.mp.security.client;
 
 import java.security.Principal;
 
+import io.helidon.microprofile.server.ServerCdiExtension;
 import io.helidon.security.SecurityContext;
 import io.helidon.security.annotations.Authenticated;
 
+import jakarta.inject.Inject;
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
@@ -37,7 +39,10 @@ import org.glassfish.jersey.server.Uri;
  */
 @Path("/client")
 public class ClientResource {
-    @Uri("http://localhost:9998/server")
+    @Inject
+    private ServerCdiExtension server;
+
+    @Uri("http://localhost:{port}/server")
     private WebTarget target;
 
     @GET
@@ -54,7 +59,9 @@ public class ClientResource {
         jsonBuilder.add("user", context.isUserInRole("user"));
 
         // now let's call the server and add result information to response
-        JsonObject serverResponse = target.request().get(JsonObject.class);
+        JsonObject serverResponse = target.resolveTemplate("port", server.port())
+                .request()
+                .get(JsonObject.class);
 
         jsonBuilder.add("server.authenticated", serverResponse.getBoolean("authenticated"));
         jsonBuilder.add("server.name", serverResponse.getString("name"));

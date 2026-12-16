@@ -49,16 +49,19 @@ class JaxRsApplicationMatrixEntityTest {
 
     @BeforeAll
     static void beforeAll() {
-        server = Server.builder().addApplication(MyApplication.class).build();
-        server.start();
+        server = Server.builder().port(0).addApplication(MyApplication.class).build().start();
         port = server.port();
         client = ClientBuilder.newClient();
     }
 
     @AfterAll
     static void afterAll() {
-        server.stop();
-        client.close();
+        try (Client _ = client) {
+            if (server != null) {
+                server.stop();
+                server = null;
+            }
+        }
     }
 
     @Test
