@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2019, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,7 +25,9 @@ import java.nio.charset.StandardCharsets;
 
 import io.helidon.http.Status;
 import io.helidon.microprofile.server.Server;
+import io.helidon.microprofile.server.ServerCdiExtension;
 
+import jakarta.enterprise.inject.spi.CDI;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,38 +41,43 @@ import static org.junit.jupiter.api.Assertions.assertAll;
  */
 class MpServicesTest {
     private static Server server;
+    private static int adminPort;
     // I must use an HTTP client that is not integrated with Helidon
 
     @BeforeAll
     static void initClass() {
         // start the program
         server = MpServicesMain.startTheServer();
+        adminPort = CDI.current().getBeanManager().getExtension(ServerCdiExtension.class).port("admin");
     }
 
     @AfterAll
     static void destroyClass() {
-        server.stop();
+        if (server != null) {
+            server.stop();
+        }
     }
 
     @Test
     void testServices() throws Exception {
+        int defaultPort = server.port();
         assertAll(
                 // by priority, the service1 should be on this endpoint
-                () -> test(9998, "/services", "service1"),
-                () -> test(9998, "/services/service1", "service1"),
-                () -> test(9998, "/services/service2", "service2"),
-                () -> test(9998, "/services/service3", "service3"),
+                () -> test(defaultPort, "/services", "service1"),
+                () -> test(defaultPort, "/services/service1", "service1"),
+                () -> test(defaultPort, "/services/service2", "service2"),
+                () -> test(defaultPort, "/services/service3", "service3"),
                 // by priority, the service2 should be on this endpoint
-                () -> test(9998, "/services/service2", "service2"),
-                () -> test(9999, "/services", "admin"),
-                () -> test(9999, "/services/admin", "admin")
+                () -> test(defaultPort, "/services/service2", "service2"),
+                () -> test(adminPort, "/services", "admin"),
+                () -> test(adminPort, "/services/admin", "admin")
         );
     }
 
     @Test
     void testJaxrs() throws IOException {
         // configured in application.yaml to override both the routing name and the routing path
-        test(9999, "/jaxrs", "jax-rs");
+        test(adminPort, "/jaxrs", "jax-rs");
     }
 
     private void test(int port, String path, String expected) throws IOException {

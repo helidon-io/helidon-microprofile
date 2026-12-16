@@ -29,6 +29,21 @@
     <artifactId>helidon-microprofile-tests-integration-mp-ws-services</artifactId>
     <name>Helidon MicroProfile Tests Integration WebServer Services</name>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <server.port>0</server.port>
+                        <server.sockets.0.port>0</server.sockets.0.port>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
     <dependencies>
         <dependency>
             <groupId>io.helidon.microprofile.bundles</groupId>
