@@ -19,11 +19,16 @@
  */
 module io.helidon.microprofile.oidc {
 
+    requires io.helidon.common;
     requires io.helidon.common.context;
+    requires io.helidon.common.socket;
+    requires io.helidon.common.uri;
+    requires io.helidon.http;
     requires io.helidon.microprofile.config.core;
     requires io.helidon.microprofile.security;
     requires io.helidon.microprofile.server;
     requires io.helidon.security.providers.oidc;
+    requires io.helidon.security.providers.oidc.common;
     requires io.helidon.webserver;
 
     requires transitive jakarta.cdi;

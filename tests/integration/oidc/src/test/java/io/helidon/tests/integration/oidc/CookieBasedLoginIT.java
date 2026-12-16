@@ -24,7 +24,9 @@ import io.helidon.microprofile.testing.Socket;
 import jakarta.ws.rs.client.Entity;
 import jakarta.ws.rs.client.WebTarget;
 import jakarta.ws.rs.core.Form;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriBuilder;
 import org.glassfish.jersey.client.ClientProperties;
 import org.glassfish.jersey.uri.UriComponent;
 import org.junit.jupiter.api.Test;
@@ -44,40 +46,17 @@ class CookieBasedLoginIT extends CommonLoginBase {
     @AddConfig(key = "security.oidc.routing", value = "public")
     @AddConfig(key = "security.providers.1.oidc.redirect-attempt-counter-strategy", value = "COOKIE")
     void returnsToOriginalUriOnNamedListener(@Socket("public") URI listener) {
-        URI original = listener.resolve("/test?filter=a%2Fb&sort=desc");
-        URI expectedCallback = listener.resolve("/oidc/redirect");
-        URI authorization;
-        try (Response response = client.target(original).request()
-                .property(ClientProperties.FOLLOW_REDIRECTS, false).get()) {
-            assertThat(response.getStatus(), is(Response.Status.TEMPORARY_REDIRECT.getStatusCode()));
-            authorization = response.getLocation();
-            assertThat(UriComponent.decodeQuery(authorization, true).getFirst("redirect_uri"), is(expectedCallback.toString()));
-        }
+        assertLoginReturnsTo(listener, listener, listener.resolve("/oidc/redirect"));
+    }
 
-        String formUri;
-        try (Response response = client.target(authorization).request().get()) {
-            assertThat(response.getStatus(), is(Response.Status.OK.getStatusCode()));
-            formUri = getRequestUri(response.readEntity(String.class));
-        }
-        var credentials = new Form().param("username", "userone").param("password", "12345").param("credentialId", "");
-        URI callback;
-        try (Response response = client.target(formUri).request()
-                .property(ClientProperties.FOLLOW_REDIRECTS, false).post(Entity.form(credentials))) {
-            assertThat(response.getStatus(), is(Response.Status.FOUND.getStatusCode()));
-            callback = response.getLocation();
-        }
-        URI destination;
-        try (Response response = client.target(callback).request()
-                .property(ClientProperties.FOLLOW_REDIRECTS, false).get()) {
-            assertThat(response.getStatus(), is(Response.Status.TEMPORARY_REDIRECT.getStatusCode()));
-            destination = callback.resolve(response.getLocation());
-            assertThat(destination, is(original));
-        }
-        try (Response response = client.target(destination).request()
-                .property(ClientProperties.FOLLOW_REDIRECTS, false).get()) {
-            assertThat(response.getStatus(), is(Response.Status.OK.getStatusCode()));
-            assertThat(response.readEntity(String.class), is(EXPECTED_TEST_MESSAGE));
-        }
+    @Test
+    @AddConfig(key = "server.sockets.0.name", value = "public")
+    @AddConfig(key = "server.sockets.0.port", value = "0")
+    @AddConfig(key = "security.oidc.routing", value = "public")
+    @AddConfig(key = "security.providers.1.oidc.frontend-uri", value = "http://localhost:7988")
+    @AddConfig(key = "security.providers.1.oidc.redirect-attempt-counter-strategy", value = "COOKIE")
+    void returnsToApplicationPortAfterNamedCallback(WebTarget application, @Socket("public") URI listener) {
+        assertLoginReturnsTo(application.getUri(), listener, URI.create("http://localhost:7988/oidc/redirect"));
     }
 
     @Test
@@ -210,4 +189,42 @@ class CookieBasedLoginIT extends CommonLoginBase {
         }
     }
 
+    private void assertLoginReturnsTo(URI application, URI listener, URI expectedCallback) {
+        URI original = application.resolve("/test?filter=a%2Fb&sort=desc");
+        URI authorization;
+        try (Response response = client.target(original).request()
+                .property(ClientProperties.FOLLOW_REDIRECTS, false).get()) {
+            assertThat(response.getStatus(), is(Response.Status.TEMPORARY_REDIRECT.getStatusCode()));
+            authorization = response.getLocation();
+            assertThat(UriComponent.decodeQuery(authorization, true).getFirst("redirect_uri"), is(expectedCallback.toString()));
+        }
+
+        String formUri;
+        try (Response response = client.target(authorization).request().get()) {
+            assertThat(response.getStatus(), is(Response.Status.OK.getStatusCode()));
+            formUri = getRequestUri(response.readEntity(String.class));
+        }
+        var credentials = new Form().param("username", "userone").param("password", "12345").param("credentialId", "");
+        URI callback;
+        try (Response response = client.target(formUri).request()
+                .property(ClientProperties.FOLLOW_REDIRECTS, false).post(Entity.form(credentials))) {
+            assertThat(response.getStatus(), is(Response.Status.FOUND.getStatusCode()));
+            callback = response.getLocation();
+        }
+        assertThat(UriBuilder.fromUri(callback).replaceQuery(null).build(), is(expectedCallback));
+        // Deliver the public callback to the named listener's ephemeral test port.
+        URI transport = UriBuilder.fromUri(callback).port(listener.getPort()).build();
+        URI destination;
+        try (Response response = client.target(transport).request()
+                .property(ClientProperties.FOLLOW_REDIRECTS, false).get()) {
+            assertThat(response.getStatus(), is(Response.Status.TEMPORARY_REDIRECT.getStatusCode()));
+            destination = callback.resolve(response.getHeaderString(HttpHeaders.LOCATION));
+            assertThat(destination, is(original));
+        }
+        try (Response response = client.target(destination).request()
+                .property(ClientProperties.FOLLOW_REDIRECTS, false).get()) {
+            assertThat(response.getStatus(), is(Response.Status.OK.getStatusCode()));
+            assertThat(response.readEntity(String.class), is(EXPECTED_TEST_MESSAGE));
+        }
+    }
 }
