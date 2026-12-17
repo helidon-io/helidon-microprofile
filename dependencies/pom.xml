@@ -79,7 +79,7 @@
         <version.lib.smallrye-openapi>3.3.4</version.lib.smallrye-openapi>
         <version.lib.tyrus>2.2.2</version.lib.tyrus>
         <version.lib.weld-api>6.0.Final</version.lib.weld-api>
-        <version.lib.weld>6.0.4.Final</version.lib.weld>
+        <version.lib.weld>6.0.5.Final</version.lib.weld>
         <version.lib.crac>1.5.0</version.lib.crac>
         <version.lib.yasson>3.0.6</version.lib.yasson>
     </properties>
