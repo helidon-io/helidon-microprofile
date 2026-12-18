@@ -118,32 +118,26 @@ class RequestScopeHelper {
 
         if (this.jerseyRequestContext == null) {
             return () -> {
-                Runnable migrationCleaner = null;
+                Runnable contextCleaner = this.activateRequestContext();
                 try {
-                    migrationCleaner = this.migrateRequestContext();
                     return supplier.get();
                 } finally {
-                    if (migrationCleaner != null) {
-                        migrationCleaner.run();
-                    }
+                    contextCleaner.run();
                 }
             };
         } else {
             return () -> JerseyInjectionManagerStore.with(this.injectionManager).call(() -> this.requestScope
                 .runInScope(this.jerseyRequestContext,
                             (Callable<?>) (() -> {
-                                    Runnable migrationCleaner = null;
+                                    Runnable contextCleaner = this.activateRequestContext();
                                     try {
-                                        migrationCleaner = this.migrateRequestContext();
                                         return supplier.get();
                                     } catch (Throwable t) {
                                         throw t instanceof Exception
                                             ? ((Exception) t)
                                             : new RuntimeException(t);
                                     } finally {
-                                        if (migrationCleaner != null) {
-                                            migrationCleaner.run();
-                                        }
+                                        contextCleaner.run();
                                     }
                                 })));
         }
@@ -167,40 +161,41 @@ class RequestScopeHelper {
     }
 
     /**
-     * Migrates a CDI request context into the new thread. This method will actually
-     * set the instances from the original context into the new context so that code
-     * running in the new thread can continue to access request scope beans. Note that
-     * if a request scope bean in the original context was not accessed/proxied, it
-     * will not be carried over.
+     * Activates a CDI request context on the invocation thread. If the caller had
+     * an active request context, only its already-created instances are carried over.
      *
-     * @return runnable that cleans up after migration or {@code null}
+     * @return runnable that releases the invocation's request context
      */
-    private Runnable migrateRequestContext() {
-        if (this.requestScopeInstances != null) {
-            // Access CDI context instance
-            BoundRequestContext boundRequestContext = this.weldManager.instance()
-                    .select(BoundRequestContext.class, BoundLiteral.INSTANCE).get();
+    private Runnable activateRequestContext() {
+        BoundRequestContext boundRequestContext = this.weldManager.instance()
+                .select(BoundRequestContext.class, BoundLiteral.INSTANCE).get();
 
-            // Ensure a storage and activate if necessary
-            Map<String, Object> requestMap = new HashMap<>();
-            boolean wasAssociated = boundRequestContext.associate(requestMap);
+        Map<String, Object> requestMap = new HashMap<>();
+        boolean wasAssociated = boundRequestContext.associate(requestMap);
+        boolean hasCapturedScope = this.requestScopeInstances != null;
+        if (hasCapturedScope) {
             boundRequestContext.clearAndSet(this.requestScopeInstances);
-            boolean wasActive = boundRequestContext.isActive();
-            if (!wasActive) {
-                boundRequestContext.activate();
-            }
+        }
+        boolean wasActive = boundRequestContext.isActive();
+        if (!wasActive) {
+            boundRequestContext.activate();
+        }
 
-            // Return runnable that properly cleans up after context migration
-            return () -> {
+        return () -> {
+            try {
                 if (!wasActive) {
+                    // Destroy beans in a fresh context, not instances owned by the caller.
+                    if (wasAssociated && !hasCapturedScope) {
+                        boundRequestContext.invalidate();
+                    }
                     boundRequestContext.deactivate();
                 }
+            } finally {
                 if (wasAssociated) {
                     boundRequestContext.dissociate(requestMap);
                 }
-            };
-        }
-        return null;
+            }
+        };
     }
 
     enum State {

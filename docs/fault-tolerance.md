@@ -134,6 +134,10 @@ Additional properties are used to control the conditions under which these handl
 Executes an invocation asynchronously without blocking the calling thread.
 Annotated method must return <code>Future</code> or <code>CompletionStage</code>.
 Typically used to avoid blocking the calling thread on I/O or on a long-running computation.
+The invocation runs with an active CDI request context. If the caller has no active request context,
+the invocation starts with a fresh one, which is cleaned up when the invocation finishes.
+Otherwise, the invocation can use request-scoped beans already created in the caller's context,
+which remains responsible for destroying those beans.
 </td>
 </tr>
 </tbody>
