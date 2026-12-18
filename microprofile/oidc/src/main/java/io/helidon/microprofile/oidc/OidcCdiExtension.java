@@ -16,9 +16,17 @@
 
 package io.helidon.microprofile.oidc;
 
+import java.net.URI;
+import java.util.List;
+
+import io.helidon.common.context.Contexts;
 import io.helidon.config.Config;
+import io.helidon.config.ConfigException;
 import io.helidon.microprofile.server.ServerCdiExtension;
 import io.helidon.security.providers.oidc.OidcFeature;
+import io.helidon.security.providers.oidc.common.OidcConfig;
+import io.helidon.webserver.WebServer;
+import io.helidon.webserver.spi.ServerFeature;
 
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -37,6 +45,8 @@ import static org.eclipse.microprofile.config.ConfigProvider.getConfig;
  */
 public final class OidcCdiExtension implements Extension {
 
+    private static final String ROUTING_KEY = "security.oidc.routing";
+
     private Config config;
 
     private void configure(@Observes @Priority(LIBRARY_BEFORE) AfterDeploymentValidation event) {
@@ -50,7 +60,57 @@ public final class OidcCdiExtension implements Extension {
             // only configure if security is enabled
             ServerCdiExtension server = bm.getExtension(ServerCdiExtension.class);
 
-            server.serverRoutingBuilder().addFeature(OidcFeature.create(config));
+            String socket = config.get(ROUTING_KEY).asString().orElse(WebServer.DEFAULT_SOCKET_NAME).strip();
+            if (socket.isEmpty() || WebServer.DEFAULT_SOCKET_NAME.equals(socket)) {
+                server.serverRoutingBuilder().addFeature(OidcFeature.create(config));
+            } else {
+                server.addFeature(new NamedSocketOidcFeature(socket, config));
+            }
+        }
+    }
+
+    private record NamedSocketOidcFeature(String socket, Config config) implements ServerFeature {
+        @Override
+        public void setup(ServerFeatureContext context) {
+            if (!context.socketExists(socket)) {
+                throw new ConfigException(ROUTING_KEY + " refers to an unconfigured listener: " + socket);
+            }
+            var provider = config.get("security.providers").asNodeList().orElseGet(List::of).stream()
+                    .map(node -> node.get("oidc"))
+                    .filter(Config::exists)
+                    .findFirst()
+                    .filter(node -> node.get("enabled").asBoolean().orElse(true));
+            if (provider.isEmpty()) {
+                return;
+            }
+            OidcConfig oidc = OidcConfig.create(provider.orElseThrow());
+            var routing = context.socket(socket).httpRouting();
+            // The MP context feature binds the request context on the default listener by default.
+            // OIDC also needs it when recording the original request URI on this listener.
+            routing.addFilter((chain, req, _) -> Contexts.runInContext(req.context(), chain::proceed));
+            routing.addFeature(OidcFeature.create(oidc));
+            if (oidc.useCookie() && !oidc.useParam() && oidc.shouldRedirect()) {
+                oidc.frontendUri().map(URI::create).ifPresent(frontend -> {
+                    var redirect = new OidcReturnPort(frontend, oidc.redirectUri(), oidc.stateCookieHandler().cookieName());
+                    context.socket(WebServer.DEFAULT_SOCKET_NAME).httpRouting().addFilter(redirect::remember);
+                    for (String name : context.sockets()) {
+                        if (!socket.equals(name)) {
+                            context.socket(name).httpRouting().addFilter(redirect::remember);
+                        }
+                    }
+                    routing.addFilter(redirect::restore);
+                });
+            }
+        }
+
+        @Override
+        public String name() {
+            return "mp-oidc";
+        }
+
+        @Override
+        public String type() {
+            return "mp-oidc";
         }
     }
 }

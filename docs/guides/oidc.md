@@ -325,6 +325,44 @@ Replace the old port into `application.yaml`:
 frontend-uri: "http://localhost:{Your-new-port}"
 ```
 
+### Serve OIDC on a Named Listener
+
+Helidon MP registers OIDC on the default HTTP routing. To serve the callback and
+enabled logout endpoint on an existing named listener, set `security.oidc.routing`
+to its name. For example, add the following settings alongside your OIDC provider
+configuration:
+
+```properties
+server.sockets.0.name=public
+server.sockets.0.port=7988
+security.oidc.routing=public
+```
+
+For this example, update the OIDC provider's `frontend-uri` in `application.yaml`
+to `http://localhost:7988`. Keep `redirect-uri` set to `/oidc/redirect`.
+Set `redirect-attempt-counter-strategy: COOKIE` on the same provider to keep
+the redirect counter out of the return URL. The default `PARAM` strategy
+adds the `h_ra` query parameter.
+
+In the Keycloak client settings, set **Valid Redirect URIs** to
+`http://localhost:7988/oidc/redirect`.
+
+Open `http://localhost:7987/greet` to start sign-in. Keycloak sends the browser
+to the callback on port 7988. After successful cookie-based sign-in, Helidon
+returns the browser to the original path and query on port 7987. If you start
+on the `public` listener, the browser stays on port 7988.
+
+This works for listeners on the same host and scheme when the application port
+is directly accessible and the provider has an explicit `frontend-uri`. The
+application instance that starts sign-in must also handle the callback. Helidon
+keeps a bounded set of pending logins on that instance. Without a matching
+login, the return path stays relative to the callback. Use one browser-visible
+origin when a proxy remaps the application port or tokens are sent in the URL.
+
+Omitting `security.oidc.routing`, leaving it blank, or setting it to `@default`
+preserves the default routing and its inheritance by named listeners. When
+security is enabled, an unknown listener name fails server startup.
+
 ### Secure Your Application
 
 The `GreetResource` class is a JAX-RS resource available at the endpoint
