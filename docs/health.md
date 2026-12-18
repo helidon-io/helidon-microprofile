@@ -98,6 +98,20 @@ showing the detailed results of all the health checks which the server executed
 after receiving the request. HTTP `HEAD` requests return only the status with no
 payload.
 
+If a MicroProfile health check throws a `RuntimeException` or an
+`AssertionError`, Helidon reports the check as `DOWN` and returns HTTP `503`
+for a `DOWN` overall result. If the check throws during initial name discovery,
+Helidon registers it under its fully qualified runtime class name and still
+runs it on subsequent requests.
+
+When upgrading, replace the old lowercase simple name for any such check in
+`server.features.observe.observers.health.exclude` and in individual-check
+`GET` and `HEAD` URLs. For example, replace `databasecheck` with
+`com.example.DatabaseCheck` in the exclusion list, and change
+`/health/ready/databasecheck` to `/health/ready/com.example.DatabaseCheck`.
+The old exclusion no longer matches, and the old URL can return `404`.
+Checks whose names are discovered successfully are unaffected.
+
 Types of Health Checks
 
 | Type      | Meaning                                                                                              | REST endpoint     | Kubernetes response on failure                                                                                                                                      |

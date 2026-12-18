@@ -16,12 +16,12 @@
 
 package io.helidon.microprofile.health;
 
-import java.util.Locale;
-
 import io.helidon.health.HealthCheckResponse;
 import io.helidon.health.HealthCheckType;
 
 class MpCheckWrapper implements MpHealthCheck {
+    private static final System.Logger LOGGER = System.getLogger(MpCheckWrapper.class.getName());
+
     private final String name;
     private final String path;
     private final HealthCheckType type;
@@ -38,8 +38,8 @@ class MpCheckWrapper implements MpHealthCheck {
         String name;
         try {
             name = delegate.call().getName();
-        } catch (Throwable e) {
-            name = delegate.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+        } catch (Throwable _) {
+            name = delegate.getClass().getName();
         }
         return new MpCheckWrapper(name,
                                   name,
@@ -64,7 +64,15 @@ class MpCheckWrapper implements MpHealthCheck {
 
     @Override
     public HealthCheckResponse call() {
-        org.eclipse.microprofile.health.HealthCheckResponse response = delegate.call();
+        org.eclipse.microprofile.health.HealthCheckResponse response;
+        try {
+            response = delegate.call();
+        } catch (RuntimeException | AssertionError e) {
+            LOGGER.log(System.Logger.Level.ERROR, "Unexpected failure of health check " + name, e);
+            return HealthCheckResponse.builder()
+                    .status(HealthCheckResponse.Status.DOWN)
+                    .build();
+        }
 
         // map to Helidon health check response
         return HealthCheckResponse.builder()
